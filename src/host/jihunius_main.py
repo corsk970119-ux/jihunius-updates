@@ -8,6 +8,7 @@ Windows / Python 3.8 이상. 추가 패키지 설치 없이 실행합니다.
 연도 입력칸에 2026처럼 입력하면 ★ 2026 폴더를 선택합니다. 기본값은 2026입니다.
 7.1 또는 07.01, 10.12처럼 날짜 폴더를 지정합니다.
 날짜 폴더 칸에는 켤 때 오늘 날짜가 들어가고, 켜 둔 채로는 매일 오전 8시에 그날 날짜로 바뀝니다.
+세척완료의 POP 검사일 칸에도 켤 때 오늘 날짜가 들어가고, 켜 둔 채로는 밤 12시를 넘기면 그날 날짜로 바뀝니다.
 날짜의 월에 맞는 월 폴더를 자동 선택합니다. (예: ★ 2026/10월/10.13)
 월·일의 앞자리 0은 생략할 수 있으며, 같은 날짜의 폴더 표기도 인식합니다.
 지정한 날짜 폴더와 그 안의 하위폴더만 검색하며, 다른 날짜 폴더는 제외합니다.
@@ -1248,6 +1249,16 @@ def date_folder_day(now=None):
     """오전 8시를 하루의 시작으로 본 날짜: 8시부터는 그날, 8시 전에는 전날."""
     now = datetime.now() if now is None else now
     return (now - timedelta(hours=DATE_FOLDER_ROLLOVER_HOUR)).date()
+
+
+# 세척완료의 POP 검사일 칸은 켜 둔 채로 두어도 밤 12시를 넘기면 그날 날짜로 바뀝니다(사용자 요청 2026-12-02).
+POP_DATE_POLL_MS = 1000
+
+
+def pop_date_day(now=None):
+    """POP 검사일 칸에 넣을 날짜: 밤 12시(자정)부터 그날."""
+    now = datetime.now() if now is None else now
+    return now.date()
 
 
 def year_search_root(year=PROGRAM_YEAR, base_root=None):
@@ -2772,7 +2783,6 @@ class WashApp:
     def __init__(self,host,parent,layout_parent=None):
         import tkinter as tk
         from tkinter import ttk
-        from datetime import date
         self.host=host;self.root=host.window;self.busy=False;self.stop=threading.Event();self.events=queue.Queue()
         self.started=time.monotonic()
         self.result=None;self.started=0;self.mes_binding=None;self.mes_target=None
@@ -2790,7 +2800,9 @@ class WashApp:
         ttk.Label(body,text='체크 검증 후 저장 → 예 → 완료창 닫기까지 자동 진행합니다. 중지: F9',foreground='#93c5fd').pack(anchor='w')
         ttk.Label(body,text='MES 생산일보·POP를 열고 POP 검사일과 작업자 이름을 확인하세요. 시작할 때 두 창을 최대화하고 필요한 창을 자동으로 앞으로 가져옵니다.',wraplength=900).pack(anchor='w',pady=(6,16))
         fields=ttk.Frame(body);fields.pack(fill='x')
-        self.pop_date=tk.StringVar(value=date.today().isoformat())
+        # 켜 둔 채로 밤 12시를 넘기면 그날 날짜로 바꿉니다(roll_pop_date). 켤 때 넣는 날짜는 그대로 오늘입니다.
+        self.pop_day=pop_date_day()
+        self.pop_date=tk.StringVar(value=self.pop_day.isoformat())
         self.worker=tk.StringVar();self.sequence=tk.StringVar(value='06')
         self.entries=[]
         for i,(label,var,width) in enumerate((('POP 검사일',self.pop_date,12),('작업자',self.worker,10),('세척순번',self.sequence,5))):
@@ -2805,6 +2817,30 @@ class WashApp:
         ttk.Label(body,textvariable=self.status,wraplength=900,foreground='#93c5fd').pack(anchor='w',pady=(0,10))
         self.build_layout_page(layout_parent if layout_parent is not None else parent)
         self.root.after(80,self.poll)
+        self.root.after(POP_DATE_POLL_MS,self.poll_pop_date)
+
+    def roll_pop_date(self,now=None):
+        """밤 12시가 지났으면 POP 검사일 칸을 그날 날짜로 바꿉니다(하루에 한 번). 바꿨으면 True.
+
+        작업자·세척순번·상태 글자는 건드리지 않습니다. 바꾼 뒤 직접 고친 날짜는 다음 밤 12시까지 그대로 둡니다.
+        """
+        day=pop_date_day(now)
+        if day==self.pop_day:return False
+        # 세척완료·MES 정렬 중에는 바꾸지 않고, 끝난 뒤 다음 확인 때 바꿉니다(실행은 누른 때의 날짜로 끝까지 갑니다).
+        if self.busy:return False
+        self.pop_day=day
+        text,previous=day.isoformat(),self.pop_date.get()
+        try:
+            if self.pop.iso_date(previous)==text:return False   # 이미 그 날짜(다른 표기로 적어 둔 것 포함)
+        except (TypeError,ValueError):pass
+        self.pop_date.set(text)
+        try:self.host.append_log('POP 검사일 자동 변경(밤 12시): {} → {}\n'.format(previous or '(빈 칸)',text))
+        except Exception:pass
+        return True
+
+    def poll_pop_date(self):
+        try:self.roll_pop_date()
+        finally:self.root.after(POP_DATE_POLL_MS,self.poll_pop_date)
 
     def build_layout_page(self,parent):
         """'MES 정렬' 탭: 버튼 한 번으로 MES 화면을 평소 쓰는 모양으로 정리. 세척완료와 같은 창·같은 중지 키(F9)를 씁니다.
@@ -5889,7 +5925,7 @@ class IntegrationApp:
 
 
 
-SUITE_APP_VERSION = '2026.11.26.2'
+SUITE_APP_VERSION = '2026.12.02.1'
 SUITE_UPDATE_PROTOCOL = 1
 SuiteUpdater = ...  # build: tools/build_app.py
 def main():
