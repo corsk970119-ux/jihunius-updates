@@ -128,6 +128,13 @@ def is_protected_drive_name(name):
 
 
 MONITOR_HOST = "192.168.0.245"
+# 예비 서버(사용자 요청 2026-12-03, 메인 화면의 설비 보드만): 주 서버에 연결되지 않을 때만 여기로 조회합니다.
+# NC Gate는 호기마다 한 대씩 있고 어느 것에 물어도 모든 호기의 값을 같게 돌려줍니다(245는 4호기, 248은 1호기의 것 —
+# 현장에서 두 곳을 같은 순간에 읽어 확인). 그래서 주 서버 쪽이 꺼지면 보드 전체가 멈추던 것을 예비 서버가 이어 받습니다.
+# 소재 사용량 조사(src/material_counter.py)는 지금처럼 주 서버만 봅니다.
+MONITOR_BACKUP_HOST = "192.168.0.248"
+MONITOR_RETURN_SECONDS = 60.0   # 예비 서버로 보는 동안 주 서버가 돌아왔는지 다시 확인하는 간격
+MONITOR_LIST_SECONDS = 30.0     # 머신 목록을 다시 받는 간격(예전부터 30초)
 MONITOR_INTERVAL = 3.0
 MONITOR_TIMEOUT = 4.0
 MONITOR_STALE_SECONDS = 8.0
@@ -160,15 +167,32 @@ def _monitor_exchange(connection, endpoint, fields):
     return result, reusable
 
 
-def monitor_request(endpoint, fields):
+def monitor_request(endpoint, fields, host=None):
     """NC Gate의 기존 조회 요청만 사용합니다. 이미지나 설정 변경은 요청하지 않습니다."""
     if _MONITOR_ALLOWED.get(endpoint) != fields.get("ajax_selector"):
         raise ValueError("지원하지 않는 가공현황 조회입니다.")
-    connection = HTTPConnection(MONITOR_HOST, timeout=MONITOR_TIMEOUT)
+    connection = HTTPConnection(host or MONITOR_HOST, timeout=MONITOR_TIMEOUT)
     try:
         return _monitor_exchange(connection, endpoint, fields)[0]
     finally:
         connection.close()
+
+
+def monitor_addresses(result):
+    """머신 목록 응답에서 호기별 NC Gate 주소를 꺼냅니다. 형식이 다르면 ValueError."""
+    values = result.get("ip")
+    if not isinstance(values, list) or len(values) > 64:
+        raise ValueError("머신 목록 응답 형식을 확인해 주세요.")
+    addresses = set()
+    for value in values:
+        if not isinstance(value, str):
+            raise ValueError("머신 주소 형식을 확인해 주세요.")
+        addresses.add(str(IPv4Address(value.strip())))
+    return addresses
+
+
+class MonitorUnreachable(ConnectionError):
+    """가공현황 서버에 연결 자체가 되지 않음(꺼졌거나 망에서 보이지 않음). 응답이 늦거나 틀린 것과 구분합니다."""
 
 
 class MonitorClient:
@@ -181,9 +205,22 @@ class MonitorClient:
              http.client.RemoteDisconnected, http.client.CannotSendRequest,
              http.client.ResponseNotReady, http.client.BadStatusLine)
 
-    def __init__(self, factory=None):
-        self.factory = factory or (lambda: HTTPConnection(MONITOR_HOST, timeout=MONITOR_TIMEOUT))
+    def __init__(self, factory=None, host=None):
+        self.factory = factory or (lambda: HTTPConnection(host or MONITOR_HOST, timeout=MONITOR_TIMEOUT))
         self.connection = None
+
+    def open(self):
+        """새 연결을 맺습니다. 연결 자체가 안 되면 MonitorUnreachable(예비 서버로 넘어갈지 판단하는 데 씁니다)."""
+        connection = self.factory()
+        try:
+            connection.connect()
+        except OSError as error:
+            try:
+                connection.close()
+            except Exception:
+                pass
+            raise MonitorUnreachable(str(error)) from error
+        return connection
 
     def close(self):
         connection, self.connection = self.connection, None
@@ -198,14 +235,14 @@ class MonitorClient:
             raise ValueError("지원하지 않는 가공현황 조회입니다.")
         reused = self.connection is not None
         if not reused:
-            self.connection = self.factory()
+            self.connection = self.open()
         try:
             result, reusable = _monitor_exchange(self.connection, endpoint, fields)
         except self.STALE:
             self.close()
             if not reused:
                 raise
-            self.connection = self.factory()
+            self.connection = self.open()
             try:
                 result, reusable = _monitor_exchange(self.connection, endpoint, fields)
             except BaseException:
@@ -448,32 +485,80 @@ def show_machine_toast_noactivate(dialog, x, y, width, height):
 
 
 class MachineMonitor:
-    """머신별 독립 조회로 느린 한 대가 다른 머신이나 파일 작업을 막지 않습니다."""
-    def __init__(self, events, request=None):
+    """머신별 독립 조회로 느린 한 대가 다른 머신이나 파일 작업을 막지 않습니다.
+
+    조회할 서버는 주 서버(hosts[0])이고, 주 서버에 연결되지 않을 때만 예비 서버로 옮깁니다(self.host).
+    옮길지는 머신 목록 조회(_list)가 정합니다 — 이 조회는 서버 혼자 답하므로 꺼진 호기 하나 때문에 옮기지 않습니다.
+    request를 넘겨받으면(시험용) 그 함수만 쓰고 서버를 고르지 않습니다.
+    """
+    def __init__(self, events, request=None, hosts=None):
         self.events = events
         self.request = request or monitor_request
         self.stopped = threading.Event()
         self.workers = {}
+        self.hosts = tuple(hosts or (MONITOR_HOST, MONITOR_BACKUP_HOST))
+        self.host = self.hosts[0]
+        self.return_at = 0.0
+        self.recheck = threading.Event()   # 호기 조회가 "서버에 연결 안 됨"을 알리면 목록 조회를 바로 다시 합니다
 
     def start(self):
         threading.Thread(target=self._discover, daemon=True).start()
 
     def stop(self):
         self.stopped.set()
+        self.recheck.set()
+
+    def _use(self, host):
+        if host == self.host:
+            return
+        previous, self.host = self.host, host
+        if host != self.hosts[0]:
+            self.return_at = time.monotonic() + MONITOR_RETURN_SECONDS
+        self.events.put(("machine_host", host, previous, host == self.hosts[0]))
+
+    def _other(self, host):
+        for candidate in self.hosts:
+            if candidate != host:
+                return candidate
+        return None
+
+    def _list(self):
+        """머신 목록(호기별 주소). 지금 서버가 답하지 않으면 다른 서버에 묻고, 답한 쪽으로 옮깁니다."""
+        fields = {"ajax_selector": "loadIPlist"}
+        if self.request is not monitor_request:
+            return monitor_addresses(self.request("monitoring_ajax_setting.php", fields))
+        order = [self.host] + [host for host in self.hosts if host != self.host]
+        if self.host != self.hosts[0] and time.monotonic() >= self.return_at:
+            # 예비 서버로 보는 중: 주 서버가 돌아왔는지 가끔 먼저 물어 봅니다.
+            order = list(self.hosts)
+            self.return_at = time.monotonic() + MONITOR_RETURN_SECONDS
+        failure = None
+        for host in order:
+            try:
+                addresses = monitor_addresses(monitor_request("monitoring_ajax_setting.php", fields, host))
+            except Exception as error:
+                failure = failure or error
+                continue
+            self._use(host)
+            return addresses
+        raise failure
+
+    def _pause(self, delay):
+        """다음 목록 조회까지 기다립니다. 서버에 연결되지 않는다는 알림이 오면 일찍 깨지만 3초에 한 번보다 자주 묻지는 않습니다."""
+        started = time.monotonic()
+        self.recheck.wait(delay)
+        if self.stopped.is_set():
+            return
+        self.recheck.clear()
+        remaining = min(delay, MONITOR_INTERVAL) - (time.monotonic() - started)
+        if remaining > 0:
+            self.stopped.wait(remaining)
 
     def _discover(self):
         while not self.stopped.is_set():
             delay = MONITOR_INTERVAL
             try:
-                result = self.request("monitoring_ajax_setting.php", {"ajax_selector": "loadIPlist"})
-                values = result.get("ip")
-                if not isinstance(values, list) or len(values) > 64:
-                    raise ValueError("머신 목록 응답 형식을 확인해 주세요.")
-                addresses = set()
-                for value in values:
-                    if not isinstance(value, str):
-                        raise ValueError("머신 주소 형식을 확인해 주세요.")
-                    addresses.add(str(IPv4Address(value.strip())))
+                addresses = self._list()
                 for ip in list(self.workers):
                     cancel, thread = self.workers[ip]
                     if ip not in addresses:
@@ -489,23 +574,41 @@ class MachineMonitor:
                         self.workers[ip] = (cancel, thread)
                         thread.start()
                 self.events.put(("machine_connection", None))
-                delay = 30.0
+                delay = MONITOR_LIST_SECONDS
             except Exception as error:
                 if not self.stopped.is_set():
                     self.events.put(("machine_connection", str(error)))
-            self.stopped.wait(delay)
+            self._pause(delay)
         for cancel, thread in self.workers.values():
             cancel.set()
 
     def _poll_one(self, ip, cancel):
-        client = MonitorClient() if self.request is monitor_request else None
-        request = client.request if client is not None else self.request
+        fields = {"ajax_selector": "callUpdateMachineOne", "ncgateIP": ip}
+        managed = self.request is monitor_request
+        client = host = None
         try:
             while not self.stopped.is_set() and not cancel.is_set():
                 record = None
                 try:
-                    result = request("monitoring_ajax_this_machine.php",
-                                     {"ajax_selector": "callUpdateMachineOne", "ncgateIP": ip})
+                    if not managed:
+                        result = self.request("monitoring_ajax_this_machine.php", fields)
+                    else:
+                        if client is None or host != self.host:
+                            if client is not None:
+                                client.close()
+                            host = self.host
+                            client = MonitorClient(host=host)
+                        try:
+                            result = client.request("monitoring_ajax_this_machine.php", fields)
+                        except (MonitorUnreachable,) + MonitorClient.STALE:
+                            # 지금 서버에 연결이 안 되거나 답 없이 끊겼습니다(응답이 늦거나 틀린 것은 여기 오지 않습니다 —
+                            # 그건 꺼진 호기 쪽 문제일 수 있음). 목록 조회를 깨워 서버를 다시 고르게 하고,
+                            # 그 사이 값이 끊기지 않게 이번 한 번은 다른 서버에 직접 묻습니다.
+                            self.recheck.set()
+                            other = self._other(host)
+                            if other is None:
+                                raise
+                            result = monitor_request("monitoring_ajax_this_machine.php", fields, other)
                     record = monitor_machine_record(result)
                 except Exception:
                     pass
@@ -5651,6 +5754,10 @@ class IntegrationApp:
             elif event[0] == "machine_sample":
                 _, ip, record, observed, cancel = event
                 self.receive_machine_sample(ip, record, observed, cancel)
+            elif event[0] == "machine_host":
+                _, host, previous, primary = event
+                self.append_log('가공현황: 주 서버({})가 다시 응답해 원래대로 조회합니다.\n'.format(host) if primary else
+                                '가공현황: 주 서버({})에 연결되지 않아 예비 서버({})에서 조회합니다.\n'.format(previous, host))
             elif event[0] == "machine_connection":
                 error = event[1]
                 if error != self.machine_monitor_error:
@@ -5925,7 +6032,7 @@ class IntegrationApp:
 
 
 
-SUITE_APP_VERSION = '2026.12.03.1'
+SUITE_APP_VERSION = '2026.12.03.2'
 SUITE_UPDATE_PROTOCOL = 1
 SuiteUpdater = ...  # build: tools/build_app.py
 def suite_update_marker():
