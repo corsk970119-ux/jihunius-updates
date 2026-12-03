@@ -725,3 +725,6 @@ python tools/run_tests.py storage    # 이름에 storage가 든 테스트 파일
 
 ### 2026.12.02.1 배포 기록 (2026-12-03)
 - `python tools/prepare_release.py 2026.12.02.1 --notes docs/releases/2026.12.02.1.txt` → `releases/jihunius/2026.12.02.1/app.pyw`, `dist/지후니우스.pyw`, `channels/stable.json`. 1,322,203 bytes, sha256 b99cade9c92ef5910565574db3bd1ed4b0c602f1d092ee4e6b6dd020b15a8932(검토용과 같은 바이트). 그 소스에서 전체 705 통과, 배포본을 만든 뒤 `build_app.py --check`와 배포·업데이트·실행 파일·POP 검사일 테스트 68개 통과.
+- main에 올림(`d860591`, 작업 브랜치에서 그대로 앞으로 옮김). 공개 주소에서 `channels/stable.json`이 2026.12.02.1을 가리키고 `releases/jihunius/2026.12.02.1/app.pyw`가 같은 크기·sha256으로 내려받아지는 것을 확인했다.
+- Google Drive `일 → CNC 스크립트`의 `지후니우스.exe`를 2026.12.02.1을 넣은 것으로 바꿈(`python tools/build_launcher.py --app dist/지후니우스.pyw`, 1,415,168 bytes, sha256 44f00f96c334ee065c69ab271847caa80a0c8c8ea59d72a8293f75acc96b7cb4 — 사용자에게 보낸 검토용 exe와 같은 바이트, 설명에 안에 든 버전, 이전 2026.11.26.2 exe는 휴지통, 폴더에는 그 파일 하나) [확인됨]. 드라이브 작업기록은 요청이 없어 갱신하지 않았다(마지막 기록: 2026-11-24, 2026.11.24.1까지 — 그 뒤 2026.11.25.1·2026.11.26.1·2026.11.26.2·2026.12.02.1·exe 전환이 빠져 있다).
+- 사용자에게 알린 것: 전날 것을 처리하려고 직접 고쳐 둔 날짜도 밤 12시를 넘기면 그날 날짜로 바뀐다, 밤 12시 직전에 START를 누른 실행은 누른 때의 날짜로 끝까지 간다, Windows 실제 PC에서 밤새 켜 둔 상태로는 확인하지 못했다.
