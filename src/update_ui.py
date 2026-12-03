@@ -4,6 +4,20 @@ import threading
 import time
 
 AUTO_CHECK_SECONDS = 60
+FLEET_NOTICE_RETRY_SECONDS = 600   # 공유폴더에 버전을 알리지 못했을 때 다시 해 보기까지
+FLEET_NOTES = {
+    'published': '다른 PC는 다음에 켤 때 버튼을 누르지 않아도 이 버전으로 맞춰 켜집니다.',
+    'current': '다른 PC는 다음에 켤 때 버튼을 누르지 않아도 이 버전으로 맞춰 켜집니다.',
+    'failed': '공유폴더에 이 버전을 알리지 못했습니다. 그동안 다른 PC는 업데이트 버튼을 눌러야 합니다(10분 뒤 다시 알림).',
+}
+
+def followed_text(followed, current):
+    """켤 때 다른 PC가 켠 버전을 따라왔다는 안내 한 줄. 따라온 것이 아니면 ''."""
+    if not isinstance(followed,dict) or not isinstance(current,dict) or followed.get('version')!=current.get('version'):return ''
+    before=followed.get('from');pc=followed.get('pc')
+    pc=''.join(letter for letter in pc if letter.isprintable())[:40].strip() if isinstance(pc,str) else ''
+    return '다른 PC{}가 쓰는 새 버전에 맞춰 켰습니다: {}{}'.format(
+        '('+pc+')' if pc else '',before+' → ' if isinstance(before,str) and before else '',current['version'])
 
 def block_reason(app, update_window=None, allow_companions=False):
     if 'native_dialog_open' in globals() and native_dialog_open(app.window,update_window):
@@ -32,8 +46,10 @@ def block_reason(app, update_window=None, allow_companions=False):
     return ''
 
 class Controller:
-    def __init__(self,app,context,app_version):
+    def __init__(self,app,context,app_version,fleet=None):
         self.app=app;self.root=app.window;self.context=context;self.app_version=app_version
+        # fleet: 이 PC가 배포된 최신 버전으로 켜져 있을 때 그 버전을 적어 둘 공유폴더의 표시 파일(없으면 알리지 않음).
+        self.fleet=fleet;self.fleet_done=False;self.fleet_due=None;self.fleet_result=None
         self.current=context['current'] if context else None
         self.store=Store(context['root'],context['origin'],context['base_version']) if context else None
         self.events=queue.Queue(maxsize=4);self.busy=False;self.closed=False;self.last_check=None
@@ -84,6 +100,11 @@ class Controller:
             elif self.applying:
                 self.store.cancel_request();self.abort_apply('종료 조건이 바뀌어 업데이트를 보류했습니다.')
         app._finish_suite_shutdown=finish
+        note=followed_text(context.get('followed'),self.current) if context else ''
+        if note:
+            self.message=note
+            try:app.append_log(note+'\n')
+            except Exception:pass   # 작업 기록에 남기지 못해도 프로그램은 그대로 켭니다
         self.schedule_check(500)
 
     def schedule_check(self,delay_ms=AUTO_CHECK_SECONDS*1000):
@@ -114,19 +135,34 @@ class Controller:
     def check(self,force=False):
         if self.closed or self.busy or self.applying or self.current is None:return False
         if not force and self.last_check is not None and time.monotonic()-self.last_check<AUTO_CHECK_SECONDS:return False
-        if force:self.origin_checked=False
+        if force:self.origin_checked=False;self.fleet_due=None
         self.last_check=time.monotonic();self.message='새 버전을 확인하고 있습니다…'
         if not self.offered:self.label.set('업데이트 확인 중')
         started=self.task('check',lambda:check_offer(self.current,rejected_sha=self.store.state().get('rejected_sha')))
         if started:self.schedule_check()
         return started
 
-    def sync_origin(self):
+    def fleet_request(self,release):
+        """이 PC가 배포된 최신 버전으로 켜져 있으면 그 버전을 공유폴더에 알릴 요청. 알릴 것이 없으면 None.
+
+        release: 방금 확인한 최신 배포 정보(지금 켜 있는 버전과 같을 때만 check_offer가 돌려줍니다).
+        """
+        if not self.fleet or self.fleet_done or not isinstance(release,dict) or not isinstance(self.current,dict):return None
+        if release.get('sha256')!=self.current.get('sha256') or release.get('version')!=self.current.get('version'):return None
+        if self.fleet_due is not None and time.monotonic()<self.fleet_due:return None
+        return {'path':str(self.fleet),'release':release}
+
+    def sync_origin(self,release=None):
         action=globals().get('sync_origin_bounded')
-        if self.origin_checked or self.current is None or self.context is None or not callable(action):return
+        if self.current is None or self.context is None or not callable(action):return
         if self.closed or self.busy or self.applying:return
+        fleet=self.fleet_request(release)
+        if self.origin_checked and fleet is None:return
         self.origin_checked=True
-        self.task('origin',lambda:action(self.context))
+        if fleet is None:self.task('origin',lambda:action(self.context))
+        else:
+            self.fleet_due=time.monotonic()+FLEET_NOTICE_RETRY_SECONDS   # 알리지 못하면 이때 다시
+            self.task('origin',lambda:action(self.context,fleet))
 
     def poll(self):
         self.timer=None
@@ -152,6 +188,10 @@ class Controller:
             else:
                 self.offered=None;self.label.set('업데이트');self.message='현재 사용할 수 있는 최신 버전입니다.'
         elif kind=='origin':
+            outcome=value.pop('fleet',None) if isinstance(value,dict) else None
+            if outcome is not None:
+                self.fleet_result=outcome
+                if outcome in ('published','current'):self.fleet_done=True
             self.origin_result=value
             if not self.offered:self.label.set('업데이트')
         elif kind=='download':
@@ -161,7 +201,7 @@ class Controller:
             if resume:self.apply()
             return
         self.refresh()
-        if kind=='check':self.sync_origin()
+        if kind=='check':self.sync_origin(value.get('release') if ok and isinstance(value,dict) else None)
 
     def open(self):
         if self.closed:return
@@ -217,7 +257,8 @@ class Controller:
         if self.notes.get('1.0','end-1c')!=text:
             self.notes.configure(state='normal');self.notes.delete('1.0','end');self.notes.insert('1.0',text);self.notes.configure(state='disabled')
         origin_note=self.origin_result.get('message','') if self.origin_result else ''
-        self.status.set(self.message+('\n'+origin_note if origin_note else ''))
+        fleet_note=FLEET_NOTES.get(self.fleet_result,'')
+        self.status.set(self.message+('\n'+origin_note if origin_note else '')+('\n'+fleet_note if fleet_note else ''))
         self.check_button.configure(state='disabled' if self.busy or self.applying or self.current is None else 'normal')
         self.apply_button.configure(state='normal' if self.offered and not self.busy and not self.applying else 'disabled')
 
@@ -262,7 +303,7 @@ class Controller:
             self.app._finish_suite_shutdown()
         else:self.save_timer=self.root.after(100,self.poll_companion_save)
 
-def attach(app,context,app_version,icon_bytes=None):
-    controller=Controller(app,context,app_version)
+def attach(app,context,app_version,icon_bytes=None,fleet=None):
+    controller=Controller(app,context,app_version,fleet)
     app.updates=controller
     return controller

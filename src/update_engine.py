@@ -25,6 +25,13 @@ CHANNEL = 'channels/stable.json'
 MAX_PAYLOAD = 8 * 1024 * 1024
 MAX_MANIFEST = 128 * 1024
 SHA = re.compile(r'[0-9a-f]{64}')
+# 한 PC가 새 배포 버전으로 켜지면 그 버전을 공유폴더의 표시 파일에 적어 두고(update_origin.publish_fleet),
+# 다른 PC는 켤 때 그 표시를 읽어 버튼을 누르지 않아도 같은 버전으로 맞춰 켭니다(follow_fleet). 사용자 요청 2026-12-03.
+# 표시는 "어느 배포 버전인지"만 알려 줍니다. 파일은 늘 공개 배포 주소에서 받아 크기·검증 값·문법을 확인합니다.
+FLEET_WAIT = 1.5            # 켤 때 표시 파일을 기다리는 시간(공유폴더가 느리면 이번에는 따라가지 않음)
+FLEET_FETCH_SECONDS = 10    # 따라갈 버전을 받는 시간 한도
+FLEET_RETRY_SECONDS = 600   # 받지 못한 버전을 켤 때 다시 받아 보기까지
+FLEET_KEYS = ('version','path','sha256','size','min_python','update_protocol')
 
 class UpdateError(Exception):
     pass
@@ -147,10 +154,76 @@ def check_offer(current,fetch=public_fetch,rejected_sha=None):
     if version(offered['version'])<version(current['version']):return {'kind':'current'}
     if version(offered['version'])==version(current['version']):
         if offered['sha256']!=current['sha256']:raise UpdateError('같은 버전의 내용이 달라 업데이트를 보류했습니다.')
-        return {'kind':'current'}
+        # 이 PC가 지금 배포된 최신 버전으로 켜져 있습니다. release는 다른 PC가 따라올 수 있게 알릴 배포 정보입니다.
+        try:return {'kind':'current','release':fleet_compact(descriptor(offered))}
+        except UpdateError:return {'kind':'current'}
     offered=descriptor(offered)
     if offered['sha256']==rejected_sha:return {'kind':'rejected','offered':offered}
     return {'kind':'available','offered':offered}
+
+def fleet_compact(value):
+    return {key:value[key] for key in FLEET_KEYS}
+
+def fleet_release(marker):
+    """표시 파일에 적힌 배포 정보. 읽지 못했거나 형식이 다르면 None."""
+    try:
+        if not isinstance(marker,dict) or marker.get('schema')!=1 or marker.get('app')!='jihunius':return None
+        return fleet_compact(descriptor(marker.get('release')))
+    except Exception:return None
+
+def fleet_start(path):
+    """표시 파일 읽기를 따로 시작합니다. 공유폴더가 느리거나 끊겨도 켜는 것을 붙잡지 않게."""
+    box=queue.Queue(maxsize=1);started=time.monotonic()
+    def worker():
+        try:box.put(read_json(path))
+        except Exception:box.put({})
+    try:
+        if not path:raise ValueError('no marker place')
+        threading.Thread(target=worker,daemon=True).start()
+    except Exception:box.put({})   # 읽기를 시작하지 못해도 지금 버전으로 켭니다
+    return box,started
+
+def fleet_finish(pending,wait=None):
+    try:
+        box,started=pending
+        remaining=(FLEET_WAIT if wait is None else wait)-(time.monotonic()-started)
+        return box.get(timeout=max(0.001,remaining))
+    except Exception:return {}
+
+def follow_fleet(store,current,marker,fetch=None,now=time.time):
+    """다른 PC가 이미 켠 더 새 배포 버전이 있으면 받아서 그 버전으로 바꿉니다. (켤 버전, 안내 또는 None)을 돌려줍니다.
+
+    어떤 실패도 지금 버전으로 켜는 것을 막지 않습니다. 바꾼 버전은 사용자가 업데이트를 누른 때와 똑같이 시험 삼아 켜서,
+    시작을 마치지 못하면 launch가 이전 버전으로 되돌리고 그 버전은 다시 따라가지 않습니다(rejected_sha).
+    """
+    try:
+        offered=fleet_release(marker)
+        if offered is None or version(offered['version'])<=version(current['version']):return current,None
+        state=store.state()
+        if offered['sha256']==state.get('rejected_sha'):return current,None
+        moment=now();held=state.get('follow_hold')
+        if (isinstance(held,dict) and held.get('sha256')==offered['sha256'] and type(held.get('until')) in (int,float)
+                and moment<held['until']<=moment+FLEET_RETRY_SECONDS):return current,None
+        value=store.valid(offered)
+        if value is not None:
+            # 이 PC에 이미 있는 파일이어도, 파일에 적힌 버전이 표시의 버전과 같아야 합니다(표시가 번호만 올려 적지 못하게).
+            if embedded_version(store.path(value).read_bytes(),None)!=value['version']:return current,None
+        else:
+            try:
+                data=(fetch or public_fetch)(offered['path'],offered['size'],FLEET_FETCH_SECONDS)
+                if embedded_version(data,None)!=offered['version']:raise UpdateError('표시된 버전과 받은 파일의 버전이 다릅니다.')
+                value=store.stage(offered,data)
+            except Exception:
+                # 받지 못했으면 지금 버전으로 켜고, 한동안은 켤 때마다 다시 기다리지 않습니다.
+                state['follow_hold']={'sha256':offered['sha256'],'until':moment+FLEET_RETRY_SECONDS};store.save(state)
+                return current,None
+        state=store.state()
+        state.update(previous=current,current=value,rejected_sha=None,trial=value['sha256'])
+        state.pop('follow_hold',None);store.save(state)
+        pc=marker.get('pc')
+        return value,{'from':current['version'],'version':value['version'],'pc':pc if isinstance(pc,str) else ''}
+    except Exception:
+        return current,None
 
 def embedded_version(data, fallback):
     """A shared origin may change after the launcher was loaded by Python."""
@@ -284,7 +357,7 @@ def managed_context(app_version=None):
         if isinstance(state.get('base'),dict):session['base_version']=state['base']['version']
         write_json(root/'session.json',session);value=corrected
     return {'origin':origin,'nonce':nonce,'root':root,'current':value,'base_version':session['base_version'],
-            'supervisor_pid':session.get('supervisor_pid')}
+            'supervisor_pid':session.get('supervisor_pid'),'followed':session.get('followed')}
 
 def process_alive(pid):
     if type(pid) is not int or pid<=0:return False
@@ -328,7 +401,8 @@ def mark_ready(context):
         atomic(context['root']/'shortcut-created',b'disabled')
         write_json(context['root']/'ready.json',{'nonce':context['nonce']})
 
-def launch(origin,base_version,argv=None,icon_bytes=None):
+def launch(origin,base_version,argv=None,icon_bytes=None,fleet=None):
+    """fleet: 다른 PC가 켠 버전을 적어 두는 공유폴더의 표시 파일 경로(없으면 따라가지 않음)."""
     origin=Path(origin).resolve();store=Store(root_for(origin),origin,base_version)
     lock=FileLock(store.root/'instance.lock')
     if not lock.acquire():
@@ -342,10 +416,13 @@ def launch(origin,base_version,argv=None,icon_bytes=None):
                 show_message('지후니우스가 실행 중입니다. 트레이에서 열거나 완전 종료한 뒤 다시 실행하세요.')
             return 0
         active.release()
+        pending=fleet_start(fleet)
         current=store.prepare()
+        current,followed=follow_fleet(store,current,fleet_finish(pending))
         while True:
             nonce=uuid.uuid4().hex
             session={'nonce':nonce,'current':current,'base_version':store.base_version,'supervisor_pid':os.getpid()}
+            if followed:session['followed']=followed;followed=None   # 따라온 버전을 처음 켤 때만 알림
             write_json(store.root/'session.json',session)
             try:(store.root/'ready.json').unlink()
             except FileNotFoundError:pass

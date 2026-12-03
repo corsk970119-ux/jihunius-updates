@@ -18,6 +18,7 @@ OLD_PARENT = r'\\192.168.0.254\내부공유폴더\생산관리\일일 업무 보
 NEW_ROOT = r'\\srvc5352374b\생산공유폴더\지후니우스 저장'
 MARKER_NAME = '저장위치_옮김완료.json'
 READY_NAME = '준비된 PC'
+UPDATE_MARKER_NAME = '지후니우스_적용버전.json'
 OLD_FOLDERS = {
     'wash': OLD_PARENT + r'\세척일보',
     'handover': OLD_PARENT + r'\지후니우스_인수인계',
@@ -85,6 +86,20 @@ def folder(feature):
     if moved():
         return os.path.join(NEW_ROOT, NEW_NAMES[feature])
     return OLD_FOLDERS[feature]
+
+
+def update_marker():
+    """한 PC가 새 배포 버전으로 켜졌을 때 그 버전을 적어 두는 표시 파일의 위치(사용자 요청 2026-12-03).
+
+    다른 PC는 켤 때 이 파일을 읽고 버튼 없이 같은 버전으로 맞춰 켭니다(update_engine.follow_fleet).
+    넘어간 PC는 새 위치 바로 아래('옮김 완료' 표시 옆), 아니면 예전 인수인계 폴더입니다. 경로만 알려 주고 읽지 않습니다.
+    """
+    override = os.environ.get('JIHUNIUS_UPDATE_MARKER')
+    if override:
+        return override
+    if moved():
+        return os.path.join(NEW_ROOT, UPDATE_MARKER_NAME)
+    return os.path.join(OLD_FOLDERS['handover'], UPDATE_MARKER_NAME)
 
 
 def marker_present():

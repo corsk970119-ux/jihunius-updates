@@ -175,7 +175,7 @@ class PrivatePackageTests(unittest.TestCase):
  def test_managed_production_launch_attaches_update_checks(self):
   m=load_app();root=Mock();app=Mock();lease=Mock();context={'test':True}
   with patch.object(m.SuiteUpdater,'managed_context',return_value=context),patch.object(m.SuiteUpdater,'managed_lease',return_value=lease),patch.object(m.SuiteUpdater,'attach') as attach,patch.object(m.SuiteUpdater,'mark_ready') as ready,patch.object(m,'IntegrationApp',return_value=app),patch.object(m,'configure_windows_app_identity'),patch('tkinter.Tk',return_value=root):
-   m.main();attach.assert_called_once_with(app,context,m.SUITE_APP_VERSION);ready.assert_called_once_with(context)
+   m.main();attach.assert_called_once_with(app,context,m.SUITE_APP_VERSION,fleet=m.suite_update_marker());ready.assert_called_once_with(context)
    root.mainloop.assert_called_once();lease.release.assert_called_once()
 
 if __name__=='__main__':unittest.main()

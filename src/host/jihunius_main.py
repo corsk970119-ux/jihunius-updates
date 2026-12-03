@@ -5925,15 +5925,23 @@ class IntegrationApp:
 
 
 
-SUITE_APP_VERSION = '2026.12.02.1'
+SUITE_APP_VERSION = '2026.12.03.1'
 SUITE_UPDATE_PROTOCOL = 1
 SuiteUpdater = ...  # build: tools/build_app.py
+def suite_update_marker():
+    """한 PC가 켠 새 버전을 다른 PC가 따라오게 적어 두는 공유폴더의 표시 파일. 알 수 없으면 None(따라가기·알리기 없음)."""
+    try:
+        return SuiteStorage.update_marker()
+    except Exception:
+        return None
+
+
 def main():
     if "--console" in sys.argv:
         return main_console()
     context = SuiteUpdater.managed_context(SUITE_APP_VERSION)
     if context is None:
-        code = SuiteUpdater.launch(Path(__file__).resolve(), SUITE_APP_VERSION, sys.argv[1:])
+        code = SuiteUpdater.launch(Path(__file__).resolve(), SUITE_APP_VERSION, sys.argv[1:], fleet=suite_update_marker())
         if code:
             raise SystemExit(code)
         return
@@ -5948,7 +5956,7 @@ def main():
             pass   # 확인 실패가 프로그램 시작을 막지 않게(그때는 지금까지 쓰던 위치)
         window = tk.Tk()
         app = IntegrationApp(window)
-        SuiteUpdater.attach(app, context, SUITE_APP_VERSION)
+        SuiteUpdater.attach(app, context, SUITE_APP_VERSION, fleet=suite_update_marker())
         try:
             SuiteStorage.attach(app)
         except Exception:
