@@ -4875,15 +4875,17 @@ class WashRunMarker:
         return False
 
 
-def wrap_labels_to_width(body, limit=900, padding=18):
+def wrap_labels_to_width(body, limit=900, padding=20):
     """줄바꿈 폭이 limit 로 고정된 안내문을 창 폭에 맞춥니다. 넉넉하면 예전 폭(limit) 그대로입니다.
 
-    메인 창을 예전 최소 폭(1000)보다 좁힐 수 있게 되면서(사용자 요청 2026-12-04) 좁은 창에서 문장 끝이 잘리던 것을 막습니다."""
+    메인 창을 예전 최소 폭(1000)보다 좁힐 수 있게 되면서(사용자 요청 2026-12-04) 좁은 창에서 문장 끝이 잘리던 것을 막습니다.
+    줄바꿈 폭은 안내문이 실제로 놓인 자리(왼쪽 여백)를 읽어 양옆 여백을 빼고, 글자 테두리 몫으로 4를 더 뺍니다."""
     labels = [child for child in body.winfo_children()
               if child.winfo_class() == 'TLabel' and str(child.cget('wraplength')) == str(limit)]
     def fit(event):
         if event.widget is body:
-            width = max(200, min(limit, event.width - padding * 2))
+            inset = max([label.winfo_x() for label in labels if label.winfo_ismapped()] or [padding])
+            width = max(200, min(limit, event.width - inset * 2 - 4))
             for label in labels:
                 if str(label.cget('wraplength')) != str(width):
                     label.configure(wraplength=width)

@@ -11,6 +11,7 @@ import importlib.util
 import json
 import os
 import tempfile
+import time
 import tkinter as tk
 import unittest
 import uuid
@@ -212,10 +213,22 @@ class ScreenTests(unittest.TestCase):
         self.stack = ExitStack(); self.addCleanup(self.stack.close)
         self.stack.enter_context(patch.dict(os.environ, LOCALAPPDATA=self.tmp.name))
         self.m = load('wash_log_tc_screen_{}'.format(uuid.uuid4().hex))
+        # 화면 배율은 같은 프로세스에서 앞서 연 창이 남긴 값을 물려받으므로(다른 테스트가 2.2까지 올림) 100%로 정해 둡니다.
+        first = tk.Tk(); first.tk.call('tk', 'scaling', 96 / 72); first.destroy()
         self.stack.enter_context(patch.object(self.m.App, 'connect', lambda app, folder: None))
         self.sound = self.stack.enter_context(patch.object(self.m, 'tc_alarm_sound'))
         self.apps = []; self.addCleanup(self.close_all)
         self.sent = []
+        # 프로그램이 스스로 거는 시계(반 초마다 tick_tc, 켜고 0.4초 뒤 widen_for_tc)는 여기서 직접 부릅니다.
+        # 느린 PC에서 테스트 도중에 저절로 돌면 깜빡임·창 폭이 그때그때 달라지기 때문입니다. self.clock 을 켜면 원래대로 돕니다.
+        self.clock = False
+        real_after = self.m.App.after
+
+        def after(app, delay, callback=None, *args):
+            if not self.clock and getattr(callback, '__name__', '') in ('tick_tc', 'widen_for_tc'):
+                return None
+            return real_after(app, delay, callback, *args)
+        self.stack.enter_context(patch.object(self.m.App, 'after', after))
 
     def close_all(self):
         for app in self.apps:
@@ -263,6 +276,8 @@ class ScreenTests(unittest.TestCase):
     def test_button_sits_left_of_the_put_button_and_keeps_one_width(self):
         value = plate(12, put=ago(500), kind=None)
         app = self.launch(value, plate(30, kind='cnt'))
+        with patch.object(self.m, 'monitor_work_area', return_value=(0, 0, 3000, 1100)):
+            app.widen_for_tc(); app.update()                                                         # 처음 켰을 때의 폭(버튼만큼 넓어진 뒤)
         for target in app.data['days'][app.day]['plates']:
             card = self.card(app, target); head = card['head']
             buttons = sorted((w for w in head.winfo_children() if isinstance(w, self.m.RoundedButton)), key=lambda w: w.winfo_x())
@@ -428,7 +443,6 @@ class ScreenTests(unittest.TestCase):
         self.assertEqual(paints, {3: 1})                                                             # 1초가 지난 판만
         app.tick_tc(); app.tick_tc()
         self.assertEqual({key for key in paints}, {3})                                               # 시계는 가는 중인 판만 건드림
-        self.assertEqual(app.tk.call('after', 'info').__len__() > 0, True)
 
     def test_put_and_packed_buttons_work_as_before_and_packed_plates_refuse_tc(self):
         value = plate(8)
@@ -488,27 +502,47 @@ class ScreenTests(unittest.TestCase):
         self.assertEqual(again.winfo_width(), 320)                                                   # 다시 켜도 또 넓히지 않음
 
     def test_widening_waits_for_the_remembered_size_and_stays_on_the_monitor(self):
-        app = self.launch(plate(1))
-        app._window_state.ready = False
-        app.widen_for_tc(); app.update()
-        self.assertEqual((app.winfo_width(), app.cfg.get('tc_width')), (320, None))                  # 기억해 둔 크기를 되살리기 전에는 기다림
-        app._window_state.ready = True
-        app.geometry('400x700+1500+40'); app.update()                                                # 되살린 크기(사용자가 맞춰 둔 것)
+        waiting = self.launch(plate(1))
+        extra = waiting.tc_width + 2
+        waiting._window_state.ready = False
+        self.clock = True                                                                            # 다시 해 보는 시계는 돌게 둠
+        with patch.object(self.m, 'monitor_work_area', return_value=(0, 0, 3000, 1100)):
+            waiting.widen_for_tc(); waiting.update()
+            self.assertEqual((waiting.winfo_width(), waiting.cfg.get('tc_width')), (320, None))      # 기억해 둔 크기를 되살리기 전에는 기다림
+            waiting._window_state.ready = True
+            deadline = time.monotonic() + 5
+            while not waiting.cfg.get('tc_width') and time.monotonic() < deadline:
+                waiting.update(); time.sleep(.02)
+            waiting.update()
+        self.clock = False
+        self.assertEqual((waiting.winfo_width(), waiting.cfg.get('tc_width')), (320 + extra, extra))  # 되살린 뒤에 스스로 넓힘
+        docked = self.launch(plate(2), settings={})
+        docked.geometry('400x700+1500+40'); docked.update()                                          # 모니터 오른쪽 끝에 붙여 둔 창
+        with patch.object(self.m, 'monitor_work_area', return_value=(0, 0, 1920, 1040)):
+            docked.widen_for_tc(); docked.update()
+        self.assertEqual((docked.winfo_width(), docked.winfo_height(), docked.winfo_y()), (400 + extra, 700, 40))
+        self.assertEqual((docked.winfo_x(), docked.winfo_x() + docked.winfo_width()), (1500 - extra, 1900))   # 오른쪽 끝은 그대로, 왼쪽으로 넓어짐
         roomy = self.launch(plate(3), settings={})
         roomy.geometry('400x700+300+40'); roomy.update()
         with patch.object(self.m, 'monitor_work_area', return_value=(0, 0, 1920, 1040)):             # 오른쪽에 자리가 있으면 오른쪽으로
             roomy.widen_for_tc(); roomy.update()
-        self.assertEqual((roomy.winfo_x(), roomy.winfo_width()), (300, 400 + roomy.tc_width + 2))
-        extra = app.tc_width + 2
-        with patch.object(self.m, 'monitor_work_area', return_value=(0, 0, 1920, 1040)):             # 모니터 오른쪽 끝에 붙여 둔 창
-            app.widen_for_tc(); app.update()
-        self.assertEqual((app.winfo_width(), app.winfo_height(), app.winfo_y()), (400 + extra, 700, 40))
-        self.assertEqual((app.winfo_x(), app.winfo_x() + app.winfo_width()), (1500 - extra, 1900))   # 오른쪽 끝은 그대로, 왼쪽으로 넓어짐
-        other = self.launch(plate(2), settings={})                                                   # 아직 넓힌 적이 없는 다른 PC
+        self.assertEqual((roomy.winfo_x(), roomy.winfo_width()), (300, 400 + extra))
+        other = self.launch(plate(4), settings={})
         other.geometry('320x940+100+50'); other.update()
         with patch.object(self.m, 'monitor_work_area', side_effect=OSError('모니터 확인 실패')):
             other.widen_for_tc(); other.update()
         self.assertEqual((other.winfo_x(), other.winfo_width()), (100, 320 + extra))                 # 모니터를 못 읽어도 넓히기는 함
+
+    def test_the_program_starts_its_own_clock(self):
+        value = plate(4, tc={'step': 1, 'at': ago(600)})
+        self.clock = True
+        with patch.object(self.m, 'monitor_work_area', return_value=(0, 0, 3000, 1100)):
+            app = self.launch(value)
+            deadline = time.monotonic() + 5
+            while not (app.cfg.get('tc_width') and self.sound.call_count) and time.monotonic() < deadline:
+                app.update(); time.sleep(.02)
+        self.assertEqual(self.sound.call_count, 1)                                                   # 켜 두기만 해도 10분이 끝나면 알림
+        self.assertEqual(app.winfo_width(), 320 + app.tc_width + 2)                                  # 켜고 조금 뒤 한 번 넓어짐
 
 
 if __name__ == '__main__':

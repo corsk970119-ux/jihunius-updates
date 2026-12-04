@@ -423,7 +423,7 @@ class MainWidthTests(LayoutCase):
         for index, scale in enumerate(SCALES):
             self.stack.enter_context(patch.dict(os.environ, LOCALAPPDATA=os.path.join(self.tmp.name, 'pc{}'.format(index))))
             app = self.launch(scale)
-            roomy = sum(max(usual, need) for usual, need in zip(self.USUAL, app.body_column_needs())) + 36
+            roomy = max(app.minimum_width, sum(max(usual, need) for usual, need in zip(self.USUAL, app.body_column_needs())) + 36)
             for width in (roomy, roomy + 150, 1900, roomy):
                 self.resize(app, width)
                 with self.subTest(scale=scale, width=width):
@@ -473,28 +473,36 @@ class MainWidthTests(LayoutCase):
     def test_wash_and_mes_guides_wrap_to_the_width_they_have(self):
         app = self.launch(SCALES[0])            # 배율을 정해 둠(같은 프로세스의 앞선 창이 남긴 배율을 물려받지 않게)
         wrap = lambda label: int(str(label.cget('wraplength')) or 0)
-        top = tk.Toplevel(app.window); top.geometry('1200x300+0+0')
-        body = tk.Frame(top); body.pack(fill='both', expand=True)
-        guide = app.ttk.Label(body, text='안내 ' * 80, wraplength=900); guide.pack(anchor='w')
-        other = app.ttk.Label(body, text='제목'); other.pack(anchor='w')
-        self.assertEqual(self.m.wrap_labels_to_width(body), [guide])
-        for width, expected in ((1200, 900), (936, 900), (700, 664), (500, 464), (1200, 900)):
-            top.geometry('{}x300'.format(width)); app.window.update()
-            with self.subTest(width=width):
-                self.assertEqual(wrap(guide), expected)                    # 넉넉하면 예전 폭(900), 좁으면 칸 안쪽 폭
-                self.assertEqual(wrap(other), 0)
-        top.destroy()
+        for inset in (0, 20):                                                             # 안내문이 놓인 칸의 안쪽 여백
+            top = tk.Toplevel(app.window); top.geometry('1200x300+0+0')
+            body = tk.Frame(top, padx=inset); body.pack(fill='both', expand=True)
+            guide = app.ttk.Label(body, text='안내 ' * 80, wraplength=900); guide.pack(anchor='w')
+            other = app.ttk.Label(body, text='제목'); other.pack(anchor='w')
+            self.assertEqual(self.m.wrap_labels_to_width(body), [guide])
+            for width in (1200, 944 + 2 * inset, 700, 500, 1200):
+                top.geometry('{}x300'.format(width)); app.window.update()
+                with self.subTest(inset=inset, width=width):
+                    self.assertEqual(wrap(guide), min(900, width - 2 * inset - 4))            # 넉넉하면 예전 폭(900), 좁으면 칸 안쪽 폭
+                    self.assertEqual(wrap(other), 0)
+                    self.assertLessEqual(right(guide), right(body) - inset)                   # 꽉 찬 줄도 칸 안에 들어감
+                    self.assertGreaterEqual(guide.winfo_width(), guide.winfo_reqwidth())
+            top.destroy()
         for tab in ('wash', 'mes'):                                                       # 실제 탭의 안내문에도 걸려 있음
             self.resize(app, 1120); app.select_app_tab(tab); app.window.update()
             card = app.app_pages[tab].winfo_children()[0]
             guides = [w for w in card.winfo_children() if w.winfo_class() == 'TLabel' and wrap(w)]
             with self.subTest(tab=tab):
                 self.assertGreaterEqual(len(guides), 2)
-                self.assertEqual({wrap(w) for w in guides}, {min(900, card.winfo_width() - 36)})
+                self.assertEqual({wrap(w) for w in guides}, {min(900, card.winfo_width() - 44)})
                 self.resize(app, app.minimum_width)
-                self.assertEqual({wrap(w) for w in guides}, {min(900, card.winfo_width() - 36)})
+                self.assertEqual({wrap(w) for w in guides}, {min(900, card.winfo_width() - 44)})
                 if app.minimum_width < 1000:
                     self.assertEqual(cut_off(card, right(card)), [])
+                for guide in guides:                                                      # 한 줄이 줄바꿈 폭까지 꽉 차도 잘리지 않음
+                    if not str(guide.cget('textvariable')):
+                        guide.configure(text='가' * 300)
+                app.window.update()
+                self.assertEqual([w for w in guides if w.winfo_width() < w.winfo_reqwidth() or right(w) > right(card) - 20], [])
 
     def test_stl_period_hint_moves_to_its_own_line_when_the_row_is_too_narrow(self):
         for index, scale in enumerate(SCALES):
