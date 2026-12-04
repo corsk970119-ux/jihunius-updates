@@ -74,7 +74,9 @@ def previous_shared_path(current):
     storage = _storage()
     if storage is None or not storage.moved():
         return None
-    previous = SHARED_FOLDER / SHARED_FILENAME   # 옮기기 전 버전들이 쓰던 바로 그 경로
+    earlier = storage.previous_folder("protrusion")   # 한 번 더 옮긴 PC: 바로 전에 쓰던 옮긴 위치
+    # 처음 옮긴 PC는 옮기기 전 버전들이 쓰던 바로 그 경로(개인 폴더)
+    previous = Path(earlier) / SHARED_FILENAME if earlier else SHARED_FOLDER / SHARED_FILENAME
     same = os.path.normcase(os.path.abspath(str(previous))) == os.path.normcase(os.path.abspath(str(current)))
     return None if same else previous
 POLL_MS = 2500
