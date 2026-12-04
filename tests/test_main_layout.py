@@ -3,6 +3,7 @@
 - 설비 · 소재 사용량 조사 보드와 작업 기록이 자리를 바꿈: 보드는 본문 오른쪽 칸에 세로로, 작업 기록은 맨 아래 한 줄 전체.
 - 머신 자리: 1·2 / 3·4 / 5·6 / 7·8 / (머신 알림)·9. 그 밑에 빈 줄 없음(소재 저장 문구는 작업 기록 제목 줄 오른쪽).
 - 인수인계를 펼치고 접을 때 창만 왼쪽으로 늘고 줄어들 뿐, 보이던 화면은 제자리에서 움직이지 않음.
+- 창을 예전 최소 폭(1000)보다 좁힐 수 있음(사용자 요청 2026-12-04): 화면이 잘리지 않는 폭까지, 넉넉할 때의 배치는 그대로.
 
 명령·바인딩·저장 동작은 그대로이고 자리만 바뀐 것을 확인합니다.
 """
@@ -28,6 +29,27 @@ def right(widget):
 
 def bottom(widget):
     return widget.winfo_rooty() + widget.winfo_height()
+
+
+TEXT_WIDGETS = ('TButton', 'Button', 'TLabel', 'Label', 'TCheckbutton', 'TRadiobutton', 'TCombobox', 'Canvas')
+
+
+def cut_off(top, edge):
+    """top 안에서 보이는 것 중 창 오른쪽(edge)으로 빠져나갔거나, 글자·버튼이 필요한 폭보다 눌린 것."""
+    found, pending = [], [top]
+    while pending:
+        widget = pending.pop()
+        pending.extend(widget.winfo_children())
+        if not widget.winfo_ismapped() or widget.winfo_width() <= 1:
+            continue
+        squeezed = widget.winfo_class() in TEXT_WIDGETS and widget.winfo_reqwidth() - widget.winfo_width() > 2
+        if right(widget) > edge or squeezed:
+            try:
+                text = str(widget.cget('text'))[:20]
+            except tk.TclError:
+                text = ''
+            found.append((widget.winfo_class(), text, right(widget) - edge, widget.winfo_reqwidth() - widget.winfo_width()))
+    return found
 
 
 class LayoutCase(unittest.TestCase):
@@ -173,7 +195,8 @@ class MachineBoardLayoutTests(LayoutCase):
             outer = app.body.master
             with self.subTest(scale=scale):
                 needed = max(740, outer.winfo_reqheight())
-                self.assertEqual(root.minsize(), (1000, needed))                          # 필요한 높이 그대로(더 크게 잡지 않음)
+                self.assertEqual(root.minsize(), (app.minimum_width, needed))             # 필요한 높이 그대로(더 크게 잡지 않음)
+                self.assertLessEqual(app.minimum_width, self.m.MAIN_WIDTH_LIMIT)          # 폭은 예전 최소(1000)보다 커지지 않음
                 self.assertEqual(app.minimum_height, needed)
                 self.assertEqual((root.winfo_width(), root.winfo_height()), (1120, max(830, needed)))
                 line = tkfont.Font(root=root, font=app.log.cget('font')).metrics('linespace')
@@ -282,13 +305,14 @@ class HandoverMotionTests(LayoutCase):
         self.settle(app, .4)
         self.assertEqual(column(), (1, 0))                                                # 자리 잡은 뒤에는 풀림
         self.assertIsNone(app.handover_hold_timer)
-        self.assertEqual(root.minsize()[0], 1320)
-        root.geometry('1320x{}'.format(root.winfo_height())); root.update()               # 펼친 채로 좁힘
-        self.assertEqual(app.page_host.winfo_width(), 1320 - 36 - 320)
+        narrow = app.minimum_width                                                        # 접었을 때 줄일 수 있는 가장 좁은 폭
+        self.assertEqual(root.minsize()[0], narrow + 320)
+        root.geometry('{}x{}'.format(narrow + 320, root.winfo_height())); root.update()   # 펼친 채로 좁힘
+        self.assertEqual(app.page_host.winfo_width(), narrow - 36)
         app.toggle_handover(); self.settle(app, .4)
         self.assertEqual(column(), (1, 0))
-        self.assertEqual((root.winfo_width(), root.minsize()[0]), (1000, 1000))
-        self.assertEqual(app.page_host.winfo_width(), 1000 - 36)
+        self.assertEqual((root.winfo_width(), root.minsize()[0]), (narrow, narrow))
+        self.assertEqual(app.page_host.winfo_width(), narrow - 36)
 
     def test_quick_double_press_ends_closed_and_released(self):
         app = self.start(hold=80); root = app.window
@@ -330,6 +354,177 @@ class HandoverMotionTests(LayoutCase):
                 self.assertTrue(app.handover_card.winfo_ismapped())
             app.toggle_handover(); self.settle(app, .15)
             self.assertEqual([box(w) for w in (app.title_label, app.handover_toggle, app.header_status_label)], before)
+
+
+
+@unittest.skipUnless(os.environ.get('DISPLAY') or os.name == 'nt', 'requires Tk display')
+class MainWidthTests(LayoutCase):
+    """메인 창을 예전 최소 폭(1000)보다 좁힐 수 있음(사용자 요청 2026-12-04: 세척일보를 넓게 보는 만큼 메인은 좁게).
+
+    가장 좁은 폭은 화면이 잘리지 않는 데까지(켤 때 잼)이고 예전 최소 폭보다 커지지 않습니다.
+    넉넉한 폭에서는 본문 세 칸(드라이브 정리 · 프로그램 번호 · 설비 보드)의 배치가 예전 그대로입니다."""
+    USUAL = [250, 250, 350]
+
+    def columns(self, app):
+        return [int(app.cnc_body.grid_columnconfigure(column)['minsize']) for column in (1, 2, 3)]
+
+    def resize(self, app, width):
+        app.window.geometry('{}x{}'.format(width, app.minimum_height + 30)); app.window.update()
+
+    def test_narrowest_width_is_measured_from_the_screen_and_never_above_the_old_minimum(self):
+        self.assertEqual((self.m.MAIN_WIDTH_LIMIT, list(self.m.BODY_COLUMN_WIDTHS), self.m.HANDOVER_PANEL_WIDTH),
+                         (1000, self.USUAL, 320))
+        for index, scale in enumerate(SCALES):
+            self.stack.enter_context(patch.dict(os.environ, LOCALAPPDATA=os.path.join(self.tmp.name, 'pc{}'.format(index))))
+            app = self.launch(scale); root = app.window
+            with self.subTest(scale=scale):
+                self.assertEqual(root.minsize(), (app.minimum_width, app.minimum_height))
+                self.assertLessEqual(app.minimum_width, 1000)                             # 글자가 큰 PC에서도 예전보다 커지지 않음
+                self.assertEqual(root.winfo_width(), 1120)                                # 처음 켰을 때의 크기는 그대로
+                if index == 0:
+                    self.assertLess(app.minimum_width, 1000)                              # 100% 배율(현장 PC)에서는 실제로 더 좁아짐
+                needs = app.body_column_needs()
+                self.assertEqual(needs, [card.winfo_reqwidth() + gap for card, gap in        # 칸 옆 여백까지(보드는 끝 칸이라 없음)
+                                         zip((app.drive_contents.master, app.number_input.master, app.machine_board), (14, 14, 0))])
+                if app.minimum_width < 1000:
+                    # 잰 값은 세 칸에 내용이 딱 들어가는 폭(양옆 여백 36)이거나, 그보다 넓은 머리줄·작업 모드 줄이 정한 폭
+                    self.assertGreaterEqual(app.minimum_width, needs[0] + needs[1] + max(350, needs[2]) + 36)
+            self.close_app(app)
+
+    def test_nothing_is_cut_off_at_the_narrowest_width(self):
+        for index, scale in enumerate(SCALES):
+            self.stack.enter_context(patch.dict(os.environ, LOCALAPPDATA=os.path.join(self.tmp.name, 'pc{}'.format(index))))
+            app = self.launch(scale); root = app.window
+            if app.minimum_width < 1000:              # 1000 그대로인 배율은 예전과 같은 화면이라 여기서 볼 것이 없음
+                self.resize(app, app.minimum_width)
+                self.assertEqual(root.winfo_width(), app.minimum_width)
+                for tab in ('cnc', 'stl', 'wash', 'mes'):
+                    app.select_app_tab(tab); root.update()
+                    with self.subTest(scale=scale, tab=tab):
+                        self.assertEqual(cut_off(app.body, right(root)), [])
+                app.select_app_tab('cnc'); root.update()
+                with self.subTest(scale=scale, check='본문 세 칸'):
+                    board, rows = app.machine_board, app.material_quick.rows
+                    self.assertEqual(self.columns(app)[2], max(350, app.body_column_needs()[2]))   # 보드는 버튼이 잘리지 않는 폭
+                    self.assertGreaterEqual(board.winfo_width(), board.winfo_reqwidth())
+                    for n in range(1, 10):
+                        for key in ('defect', 'rotate'):
+                            self.assertGreaterEqual(rows[n][key].winfo_width(), rows[n][key].winfo_reqwidth())
+                    self.assertEqual(right(board), right(app.page_host))
+                    self.assertLess(right(app.drive_contents.master), app.number_input.master.winfo_rootx())
+                    self.assertLess(right(app.number_input.master), board.winfo_rootx())
+                app.single_import.toggle(); root.update()
+                with self.subTest(scale=scale, check='하나만 가져오기'):
+                    self.assertLessEqual(right(app.single_import.window), board.winfo_rootx())    # 좁아도 설비 보드를 가리지 않음
+                app.single_import.close()
+            self.close_app(app)
+
+    def test_roomy_window_keeps_the_three_columns_as_they_were(self):
+        for index, scale in enumerate(SCALES):
+            self.stack.enter_context(patch.dict(os.environ, LOCALAPPDATA=os.path.join(self.tmp.name, 'pc{}'.format(index))))
+            app = self.launch(scale)
+            roomy = sum(max(usual, need) for usual, need in zip(self.USUAL, app.body_column_needs())) + 36
+            for width in (roomy, roomy + 150, 1900, roomy):
+                self.resize(app, width)
+                with self.subTest(scale=scale, width=width):
+                    self.assertEqual(app.window.winfo_width(), width)
+                    self.assertEqual(self.columns(app), self.USUAL)                       # 칸 최소 폭 250 · 250 · 350, 남는 폭은 1:1:3
+            self.close_app(app)
+
+    def test_narrowing_and_widening_again_puts_the_columns_back(self):
+        app = self.launch(SCALES[0])
+        if app.minimum_width >= 1000:
+            self.skipTest('this font set needs the old minimum width')
+        cards = (app.drive_contents.master, app.number_input.master, app.machine_board)
+        self.resize(app, 1120)
+        before = (self.columns(app), [box(card) for card in cards])
+        self.resize(app, app.minimum_width)
+        self.assertNotEqual(self.columns(app), self.USUAL)
+        self.assertEqual(sum(self.columns(app)), app.cnc_body.winfo_width())              # 세 칸이 본문 폭을 딱 채움
+        self.resize(app, 1120)
+        self.assertEqual((self.columns(app), [box(card) for card in cards]), before)
+
+    def test_column_plan_hands_spare_width_to_the_columns_that_were_cut(self):
+        app = self.launch(SCALES[0])
+        with patch.object(app, 'body_column_needs', return_value=[238, 197, 434]):        # 100% 배율에서 잰 값과 같은 꼴
+            for width in (1, 934, 935, 1400):
+                self.assertEqual(app.body_column_plan(width), self.USUAL, width)          # 넉넉하면 예전 그대로
+            self.assertEqual(app.body_column_plan(869), [238, 197, 434])                  # 가장 좁을 때: 세 칸 모두 내용이 딱 들어감
+            last = [238, 197, 434]
+            for width in range(870, 934):
+                plan = app.body_column_plan(width)
+                self.assertEqual((sum(plan), plan[2]), (width, 434), width)               # 보드는 버튼이 잘리지 않는 폭을 지킴
+                self.assertTrue(all(now >= was for now, was in zip(plan, last)), (width, plan))   # 넓히면 두 칸이 조금씩 늘어남
+                last = plan
+            self.assertEqual(last, [249, 250, 434])
+        with patch.object(app, 'body_column_needs', return_value=[260, 197, 434]):        # 드라이브 칸이 예전 폭보다 더 필요한 글꼴
+            self.assertEqual(app.body_column_plan(891), [260, 197, 434])
+        with patch.object(app, 'body_column_needs', return_value=[260, 255, 500]):        # 넘겨줄 폭이 없는 큰 글자: 예전 배치 그대로
+            for width in (800, 964, 1014, 1015):
+                self.assertEqual(app.body_column_plan(width), self.USUAL, width)
+        with patch.object(app, 'body_column_needs', return_value=[300, 240, 560]):        # 큰 글자, 번호 칸만 조금 남음(예전 배치: 263.5 · 250 · 450.5)
+            plan = app.body_column_plan(964)
+            self.assertEqual((sum(plan), plan[1]), (964, 240))                            # 번호 칸은 내용이 들어가는 폭까지만 내줌
+            self.assertGreaterEqual(plan[0], 263)                                         # 나머지 두 칸은 예전보다 좁아지지 않음
+            self.assertGreaterEqual(plan[2], 450)
+        with patch.object(app, 'body_column_needs', return_value=[238, 197, 300]):        # 보드가 350보다 덜 필요하면 손대지 않음
+            self.assertEqual(app.body_column_plan(700), self.USUAL)
+
+    def test_wash_and_mes_guides_wrap_to_the_width_they_have(self):
+        app = self.launch(SCALES[0])            # 배율을 정해 둠(같은 프로세스의 앞선 창이 남긴 배율을 물려받지 않게)
+        wrap = lambda label: int(str(label.cget('wraplength')) or 0)
+        top = tk.Toplevel(app.window); top.geometry('1200x300+0+0')
+        body = tk.Frame(top); body.pack(fill='both', expand=True)
+        guide = app.ttk.Label(body, text='안내 ' * 80, wraplength=900); guide.pack(anchor='w')
+        other = app.ttk.Label(body, text='제목'); other.pack(anchor='w')
+        self.assertEqual(self.m.wrap_labels_to_width(body), [guide])
+        for width, expected in ((1200, 900), (936, 900), (700, 664), (500, 464), (1200, 900)):
+            top.geometry('{}x300'.format(width)); app.window.update()
+            with self.subTest(width=width):
+                self.assertEqual(wrap(guide), expected)                    # 넉넉하면 예전 폭(900), 좁으면 칸 안쪽 폭
+                self.assertEqual(wrap(other), 0)
+        top.destroy()
+        for tab in ('wash', 'mes'):                                                       # 실제 탭의 안내문에도 걸려 있음
+            self.resize(app, 1120); app.select_app_tab(tab); app.window.update()
+            card = app.app_pages[tab].winfo_children()[0]
+            guides = [w for w in card.winfo_children() if w.winfo_class() == 'TLabel' and wrap(w)]
+            with self.subTest(tab=tab):
+                self.assertGreaterEqual(len(guides), 2)
+                self.assertEqual({wrap(w) for w in guides}, {min(900, card.winfo_width() - 36)})
+                self.resize(app, app.minimum_width)
+                self.assertEqual({wrap(w) for w in guides}, {min(900, card.winfo_width() - 36)})
+                if app.minimum_width < 1000:
+                    self.assertEqual(cut_off(card, right(card)), [])
+
+    def test_stl_period_hint_moves_to_its_own_line_when_the_row_is_too_narrow(self):
+        for index, scale in enumerate(SCALES):
+            self.stack.enter_context(patch.dict(os.environ, LOCALAPPDATA=os.path.join(self.tmp.name, 'pc{}'.format(index))))
+            app = self.launch(scale); root = app.window; stl = app.stl_app
+            app.select_app_tab('stl'); root.update()
+            row, hint = stl.period_row, stl.period_hint
+            seen = set()
+            for width in (1900, app.minimum_width, 1120, 1900):
+                self.resize(app, width); self.settle(app, .1)
+                fits = right(stl.end_calendar) + 5 + hint.winfo_reqwidth() <= right(row)
+                seen.add(fits)
+                with self.subTest(scale=scale, width=width):
+                    self.assertEqual(str(hint.cget('text')), '  시작·종료 날짜 모두 포함')
+                    self.assertGreaterEqual(hint.winfo_width(), hint.winfo_reqwidth())    # 어느 폭에서도 글자가 잘리지 않음
+                    self.assertLessEqual(right(hint), right(row))
+                    self.assertEqual(stl.period_hint_inline, fits)
+                    if fits:                                                              # 넉넉하면 예전처럼 기간 줄 끝에
+                        self.assertEqual(hint.winfo_manager(), 'pack')
+                        self.assertEqual(hint.winfo_rootx(), right(stl.end_calendar) + 5)
+                        self.assertLess(hint.winfo_rooty(), bottom(row))
+                    else:                                                                 # 좁으면 기간 줄 바로 아래, 검색 옵션 위
+                        self.assertEqual(hint.winfo_manager(), 'grid')
+                        self.assertGreaterEqual(hint.winfo_rooty(), bottom(row))
+                        self.assertLessEqual(bottom(hint), stl.option_widgets[0].winfo_rooty())
+            with self.subTest(scale=scale):
+                self.assertIn(True, seen)                                                 # 1900에서는 한 줄에 들어감
+                if index == 2:
+                    self.assertIn(False, seen)                                            # 글자가 큰 배율의 좁은 창에서는 아랫줄로
+            self.close_app(app)
 
 
 if __name__ == '__main__':

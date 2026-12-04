@@ -50,6 +50,26 @@ LARGE_LIST_FUNCTIONS={'pop_view','collect_pop','check_matched','pop_steps','summ
                       'describe_cover'}  # describe_cover: 오류 기록용 글만 만듦(입력 없음)
 LARGE_LIST_ADDITIONS={'SummaryUnavailable','TRANSIENT_VIEW_ERRORS','CHECK_SETTLE_SECONDS','LARGE_LIST_SUMMARY_READING'}
 
+# Approved 2026-12-04 (사용자 "지후니우스 메인 가로범위 지금보다 더 작게 설정할 수 있게"): 메인 창을 예전 최소 폭(1000)보다
+# 좁힐 수 있게 되면서, STL찾기의 기간 안내 글("시작·종료 날짜 모두 포함")이 줄 끝에서 잘리지 않게 창이 좁으면 기간 줄 아래로
+# 내린다. 글자 자리만 옮기며 검색·기간 계산·버튼 동작은 그대로다. 아래 글자 바꿈으로 예전 배치로 되돌린 뒤 나머지를 그대로
+# 비교하고, 자리를 옮기는 함수(place_period_hint) 하나만 비교에서 뺀다. 자리 옮김은 tests/test_main_layout.py가 확인한다.
+APPROVED_STL_PERIOD_HINT=(
+ ('options.grid(row=4, column=0, sticky="w", pady=(6, 0))','options.grid(row=3, column=0, sticky="w", pady=(6, 0))'),
+ ('''        self.period_row = period_row
+        self.period_hint = ttk.Label(settings, text="  시작·종료 날짜 모두 포함", style="STL.Caption.TLabel")
+        self.period_hint.pack(in_=period_row, side="left")
+        self.period_hint_inline = True
+        period_row.bind("<Configure>", self.place_period_hint, add="+")
+''','''        ttk.Label(period_row, text="  시작·종료 날짜 모두 포함", style="STL.Caption.TLabel").pack(side="left")
+'''))
+
+def approved_stl_period_hint(text):
+ for new,old in APPROVED_STL_PERIOD_HINT:
+  if text.count(new)!=1:raise AssertionError('STL 기간 안내 자리가 승인된 모양과 다릅니다: '+new.strip()[:60])
+  text=text.replace(new,old)
+ return text
+
 def approved_reader_limits(text):
  for new,old in APPROVED_READER_LIMITS:
   text=text.replace(new,old)
@@ -82,7 +102,7 @@ class PrivatePackageTests(unittest.TestCase):
    elif k=='STL_FINDER_SOURCE':
     # Defaults and legacy-default loading changed intentionally. Path behavior
     # is covered by test_program_paths; the entire search engine stays pinned.
-    old=ast.parse(before[k]);new=ast.parse(after[k])
+    old=ast.parse(before[k]);new=ast.parse(approved_stl_period_hint(after[k]))
     for tree in (old,new):
      tree.body=[n for n in tree.body if not (isinstance(n,ast.Assign)
         and isinstance(n.targets[0],ast.Name)
@@ -94,7 +114,7 @@ class PrivatePackageTests(unittest.TestCase):
      NormalizeCalendarColors().visit(tree)
      for node in tree.body:
       if isinstance(node,ast.ClassDef) and node.name=='App':
-       node.body=[n for n in node.body if not (isinstance(n,ast.FunctionDef) and n.name=='load_settings')]
+       node.body=[n for n in node.body if not (isinstance(n,ast.FunctionDef) and n.name in ('load_settings','place_period_hint'))]
     self.assertEqual(ast.dump(old,include_attributes=False),ast.dump(new,include_attributes=False),k)
    elif k=='WASH_MES_SOURCE':self.assertEqual(before[k],approved_reader_limits(after[k]),k)
    else:self.assertEqual(before[k],after[k],k)

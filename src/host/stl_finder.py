@@ -825,6 +825,20 @@ class App:
         style = "STL.Accent.TButton" if primary else ("STL.Danger.TButton" if danger else "STL.Secondary.TButton")
         return ttk.Button(parent, text=text, command=command, cursor="hand2", style=style)
 
+    def place_period_hint(self, event=None):
+        row, hint = self.period_row, self.period_hint
+        others = row.winfo_reqwidth() - (hint.winfo_reqwidth() if self.period_hint_inline else 0)
+        inline = row.winfo_width() <= 1 or others + hint.winfo_reqwidth() <= row.winfo_width()
+        if inline == self.period_hint_inline:
+            return
+        self.period_hint_inline = inline
+        if inline:
+            hint.grid_forget()
+            hint.pack(in_=row, side="left")
+        else:
+            hint.pack_forget()
+            hint.grid(in_=row.master, row=3, column=0, sticky="w", pady=(4, 0))
+
     def build_ui(self):
         body = ttk.Frame(self.parent, padding=0, style="STL.TFrame")
         body.pack(fill="both", expand=True)
@@ -847,7 +861,7 @@ class App:
         self.browse_button = self.button(folder_row, "폴더 선택", self.choose_folder)
         self.browse_button.grid(row=0, column=2, padx=(10, 0))
         options = ttk.Frame(settings, style="STL.CardBody.TFrame")
-        options.grid(row=3, column=0, sticky="w", pady=(6, 0))
+        options.grid(row=4, column=0, sticky="w", pady=(6, 0))   # 3번 줄은 기간 안내가 내려올 자리(place_period_hint)
         self.option_widgets = []
         ttk.Label(options, text="검색 옵션", style="STL.Card.TLabel").pack(side="left", padx=(0, 14))
         for label, variable in [("기공소가 비슷한 경로 우선", self.prefer_lab), ("환자명도 비슷한 이름까지 찾기", self.fuzzy_names)]:
@@ -871,7 +885,13 @@ class App:
         self.end_entry.pack(side="left")
         self.end_calendar = self.button(period_row, "달력", lambda: self.pick_date(self.end_date))
         self.end_calendar.pack(side="left", padx=5)
-        ttk.Label(period_row, text="  시작·종료 날짜 모두 포함", style="STL.Caption.TLabel").pack(side="left")
+        # 기간 안내는 넉넉하면 기간 줄 끝에, 창이 좁아 다 들어가지 않으면 바로 아랫줄에 둡니다.
+        # 지후니우스 창을 예전 최소 폭(1000)보다 좁힐 수 있게 되면서 글자가 중간에서 잘리던 것을 막습니다(사용자 요청 2026-12-04).
+        self.period_row = period_row
+        self.period_hint = ttk.Label(settings, text="  시작·종료 날짜 모두 포함", style="STL.Caption.TLabel")
+        self.period_hint.pack(in_=period_row, side="left")
+        self.period_hint_inline = True
+        period_row.bind("<Configure>", self.place_period_hint, add="+")
 
         inputs = ttk.Frame(body, style="STL.Card.TFrame", padding=12)
         inputs.grid(row=3, column=0, sticky="ew", pady=(0, 10))

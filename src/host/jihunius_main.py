@@ -630,6 +630,14 @@ MACHINE_BOARD_COLUMNS = 2
 HANDOVER_HOLD_MS = 150
 # 작업 기록은 맨 아래 한 줄 전체를 씁니다. 창을 가장 작게 줄였을 때 보이는 줄 수입니다(창을 늘리면 이 칸이 늘어납니다).
 LOG_MINIMUM_LINES = 6
+# 메인 창의 가로 최소 폭(사용자 요청 2026-12-04: 세척일보를 넓게 보는 만큼 메인 창을 지금보다 좁힐 수 있게).
+# 예전에는 1000으로 고정이었습니다. 지금은 화면이 잘리지 않는 폭을 켤 때 재서 거기까지 줄일 수 있고(100% 배율에서 905쯤),
+# 글자가 큰 PC에서도 예전 값(1000)보다 커지지는 않습니다(measure_minimum_width).
+MAIN_WIDTH_LIMIT = 1000
+# 넉넉할 때 본문 세 칸(드라이브 정리 · 프로그램 번호 · 설비 보드)의 최소 폭. 예전 그대로입니다.
+BODY_COLUMN_WIDTHS = (250, 250, 350)
+# 인수인계 칸을 펼치면 창이 이만큼 넓어집니다.
+HANDOVER_PANEL_WIDTH = 320
 APP_ICON_PNGS = ...  # build: tools/build_app.py
 
 PI_VALUE_MAP_A12 = {
@@ -2882,6 +2890,22 @@ class WashRunMarker:
         return False
 
 
+def wrap_labels_to_width(body, limit=900, padding=18):
+    """줄바꿈 폭이 limit 로 고정된 안내문을 창 폭에 맞춥니다. 넉넉하면 예전 폭(limit) 그대로입니다.
+
+    메인 창을 예전 최소 폭(1000)보다 좁힐 수 있게 되면서(사용자 요청 2026-12-04) 좁은 창에서 문장 끝이 잘리던 것을 막습니다."""
+    labels = [child for child in body.winfo_children()
+              if child.winfo_class() == 'TLabel' and str(child.cget('wraplength')) == str(limit)]
+    def fit(event):
+        if event.widget is body:
+            width = max(200, min(limit, event.width - padding * 2))
+            for label in labels:
+                if str(label.cget('wraplength')) != str(width):
+                    label.configure(wraplength=width)
+    body.bind('<Configure>', fit, add='+')
+    return labels
+
+
 class WashApp:
     def __init__(self,host,parent,layout_parent=None):
         import tkinter as tk
@@ -2918,6 +2942,7 @@ class WashApp:
         ttk.Button(actions,text='중지 (F9)',command=lambda:self.stop.set(),style='Secondary.TButton').pack(side='left')
         self.status=tk.StringVar(value='대기 중 · 세척순번 기본값 06')
         ttk.Label(body,textvariable=self.status,wraplength=900,foreground='#93c5fd').pack(anchor='w',pady=(0,10))
+        wrap_labels_to_width(body)
         self.build_layout_page(layout_parent if layout_parent is not None else parent)
         self.root.after(80,self.poll)
         self.root.after(POP_DATE_POLL_MS,self.poll_pop_date)
@@ -2962,6 +2987,7 @@ class WashApp:
         ttk.Button(actions,text='중지 (F9)',command=lambda:self.stop.set(),style='Secondary.TButton').pack(side='left')
         self.layout_status=tk.StringVar(value='대기 중')
         ttk.Label(body,textvariable=self.layout_status,wraplength=900,foreground='#93c5fd').pack(anchor='w',pady=(0,10))
+        wrap_labels_to_width(body)
 
     def emit(self,kind,value):
         if kind in ('log','error','result','reading','reading_done','done','binding'):
@@ -3231,8 +3257,8 @@ class HandoverAwarePlacement:
     다시 켰을 때(칸은 접힌 채) 창이 맞춰 둔 것보다 커져 있었고 켤 때마다 더 커졌습니다(사용자 보고 2026-11-16).
     extra(): (지금 넓어져 있는 너비, 왼쪽으로 밀린 거리). 접었을 때와 같은 셈으로 되돌린 크기를 기억합니다.
     """
-    def __init__(self, backend, extra):
-        self.backend, self.kind, self.extra = backend, backend.kind, extra
+    def __init__(self, backend, extra, minimum=lambda: MAIN_WIDTH_LIMIT):
+        self.backend, self.kind, self.extra, self.minimum = backend, backend.kind, extra, minimum
 
     def capture(self):
         record = self.backend.capture()
@@ -3240,7 +3266,7 @@ class HandoverAwarePlacement:
         if record is None or added <= 0:
             return record
         left, top, right, bottom = record['normal']
-        width = max(1000, right - left - added)
+        width = max(self.minimum(), right - left - added)
         return dict(record, normal=[left + shift, top, left + shift + width, bottom])
 
     def restore(self, record):
@@ -3561,7 +3587,10 @@ class IntegrationApp:
 
         window.title("지후니우스")
         window.geometry("1120x830")
-        window.minsize(1000, 740)
+        self.minimum_width = MAIN_WIDTH_LIMIT   # 화면을 다 만든 뒤 measure_minimum_width 로 다시 정합니다
+        self.outer_frame = None
+        self.body_column_sizes = None
+        window.minsize(self.minimum_width, 740)
         window.protocol("WM_DELETE_WINDOW", self.close)
         frame = ttk.Frame(window, padding=18)
         frame.pack(fill="both", expand=True)
@@ -3705,14 +3734,15 @@ class IntegrationApp:
         self.cnc_body = body
         body.grid(row=2, column=0, sticky="nsew", pady=(0, 10))
         body.columnconfigure(0, weight=0, minsize=0)
-        body.columnconfigure(1, weight=1, minsize=250)
-        body.columnconfigure(2, weight=1, minsize=250)
-        body.columnconfigure(3, weight=3, minsize=350)
+        for column, (weight, minimum) in enumerate(zip((1, 1, 3), BODY_COLUMN_WIDTHS), 1):
+            body.columnconfigure(column, weight=weight, minsize=minimum)
         body.rowconfigure(0, weight=1)
         drive_card = self.build_drive_card(body)
+        self.drive_card = drive_card
 
         inputs = ttk.Frame(body, style="Card.TFrame", padding=15)
         inputs.grid(row=0, column=2, sticky="nsew", padx=(0, 14))
+        self.number_card = inputs
         inputs.columnconfigure(0, weight=1)
         inputs.rowconfigure(1, weight=1)
         ttk.Label(inputs, text="프로그램 번호", style="Section.TLabel").grid(
@@ -3775,7 +3805,7 @@ class IntegrationApp:
         frame.rowconfigure(2, minsize=body_minimum)
         minimum_height = outer_frame.winfo_reqheight()
         self.minimum_height = max(740, minimum_height)
-        window.minsize(1000, self.minimum_height)
+        window.minsize(self.minimum_width, self.minimum_height)
         window.geometry("1120x{}".format(max(830, minimum_height)))
         self.stl_app = load_stl_finder().App(window, self.app_pages["stl"])
         self.wash_app = WashApp(self, self.app_pages["wash"], self.app_pages["mes"])
@@ -3787,8 +3817,11 @@ class IntegrationApp:
         # 위에서 고친 줄 높이가 반영된 뒤에 읽어야 실제로 필요한 높이가 나옵니다(세로 설비 보드는 버튼 줄이 많아 차이가 큼).
         window.update_idletasks()
         self.minimum_height = max(740, outer_frame.winfo_reqheight())
-        window.minsize(1000, self.minimum_height)
+        self.outer_frame = outer_frame
+        self.minimum_width = self.measure_minimum_width()
+        window.minsize(self.minimum_width, self.minimum_height)
         window.geometry("1120x{}".format(max(830, self.minimum_height)))
+        body.bind("<Configure>", self.fit_body_columns, add="+")
         # Recalculate for real header geometry changes (font/theme/resize),
         # while transient status messages retain a fixed one-line footprint.
         layout_pending = [None]
@@ -3818,7 +3851,76 @@ class IntegrationApp:
         self._window_state = SuiteWindowState.CompanionWindowState(window, 'jihunius')
         if self._window_state.backend is not None:
             self._window_state.backend = HandoverAwarePlacement(
-                self._window_state.backend, lambda: (self.handover_added_width, self.handover_left_shift))
+                self._window_state.backend, lambda: (self.handover_added_width, self.handover_left_shift),
+                lambda: self.minimum_width)
+
+    def body_column_needs(self):
+        """본문 세 칸(드라이브 정리 · 프로그램 번호 · 설비 보드)이 내용을 자르지 않고 들어가는 폭(칸 옆 여백 포함)."""
+        needs = []
+        for card in (self.drive_card, self.number_card, self.machine_board):
+            pad = card.grid_info().get('padx', 0)
+            parts = pad if isinstance(pad, (tuple, list)) else card.tk.splitlist(str(pad))
+            pixels = [int(card.winfo_fpixels(part)) for part in parts] or [0]
+            needs.append(card.winfo_reqwidth() + (pixels[0] * 2 if len(pixels) == 1 else pixels[0] + pixels[1]))
+        return needs
+
+    def body_column_plan(self, width):
+        """본문 폭이 width 일 때 세 칸의 최소 폭.
+
+        넉넉하면 예전 값 그대로입니다(남는 폭은 1:1:3으로 나뉘어 예전과 같은 배치). 그보다 좁으면 예전에는 설비 보드부터
+        눌려 '소재교체' 글자가 잘렸습니다. 지금은 내용보다 넓게 차지하던 칸(주로 드라이브 정리·프로그램 번호)이 그 남는 폭을
+        내용이 잘리던 칸(주로 설비 보드)에 넘깁니다. 어느 칸도 '예전 폭과 내용이 들어가는 폭 중 작은 쪽'보다 좁아지지 않고,
+        넘겨줄 폭이 없으면(글자가 큰 배율) 예전 배치 그대로 둡니다."""
+        needs = self.body_column_needs()
+        full = [max(usual, need) for usual, need in zip(BODY_COLUMN_WIDTHS, needs)]
+        if width <= 1 or width >= sum(full):
+            return list(BODY_COLUMN_WIDTHS)
+        # 예전 배치가 이 폭에서 나누던 값: 모자란 만큼을 1:1:3으로 덜어 내되 최소 폭 아래로는 내려가지 않습니다(grid 와 같은 셈).
+        before, weights, short = list(full), (1, 1, 3), sum(full) - width
+        while short > 0:
+            live = [i for i in range(3) if before[i] > BODY_COLUMN_WIDTHS[i]]
+            if not live:
+                break
+            total = sum(weights[i] for i in live)
+            step = min(short, min((before[i] - BODY_COLUMN_WIDTHS[i]) * total / weights[i] for i in live))
+            for i in live:
+                before[i] -= step * weights[i] / total
+            short -= step
+        wanted = [needs[0], needs[1], full[2]]                  # 내용이 잘리지 않는 폭(measure_minimum_width 와 같은 기준)
+        kept = [min(old, need) for old, need in zip(before, wanted)]
+        gave = [old - size for old, size in zip(before, kept)]  # 내용보다 넓게 차지하던 폭
+        if sum(gave) < 1:
+            return list(BODY_COLUMN_WIDTHS)
+        lacking = [need - size for need, size in zip(wanted, kept)]
+        fill = min(sum(gave), sum(lacking))
+        back = sum(gave) - fill                                 # 다 채우고 남은 폭은 내주었던 칸이 나눠 가짐
+        sizes = [size + (fill * lack / sum(lacking) if fill else 0) + back * spare / sum(gave)
+                 for size, lack, spare in zip(kept, lacking, gave)]
+        drive, board = int(sizes[0]), int(round(sizes[2]))
+        return [drive, int(round(sum(before))) - drive - board, board]
+
+    def fit_body_columns(self, event=None):
+        """창 폭이 바뀌면 본문 세 칸의 최소 폭을 그 폭에 맞게 다시 정합니다(body_column_plan)."""
+        body = self.cnc_body
+        sizes = self.body_column_plan(body.winfo_width())
+        if sizes != self.body_column_sizes:
+            self.body_column_sizes = sizes
+            for column, size in zip((1, 2, 3), sizes):
+                body.columnconfigure(column, minsize=size)
+
+    def measure_minimum_width(self):
+        """화면이 잘리지 않는 가장 좁은 창 폭을 잽니다(켤 때 한 번). 예전 고정값(MAIN_WIDTH_LIMIT)보다 커지지는 않습니다.
+
+        본문 세 칸을 내용이 들어가는 폭까지 줄여 놓고 창 전체가 요청하는 폭을 읽습니다 — 머리줄·작업 모드 줄도 함께 들어갑니다."""
+        body = self.cnc_body
+        needs = self.body_column_needs()
+        for column, size in zip((1, 2, 3), (needs[0], needs[1], max(BODY_COLUMN_WIDTHS[2], needs[2]))):
+            body.columnconfigure(column, minsize=size)
+        self.window.update_idletasks()
+        needed = self.outer_frame.winfo_reqwidth()
+        self.body_column_sizes = None
+        self.fit_body_columns()
+        return min(MAIN_WIDTH_LIMIT, needed)
 
     def make_stable_status_label(self, parent, variable, style, **options):
         """One-line status with fixed requested width and full text on hover."""
@@ -4612,9 +4714,9 @@ class IntegrationApp:
             self.hold_handover_content()
         if self.handover_expanded:
             self.handover_card.grid()
-            self.body.columnconfigure(0, weight=0, minsize=320)
-            self.window.minsize(1320, self.minimum_height)
-            self.handover_added_width = max(1320, width + 320) - width if normal else 0
+            self.body.columnconfigure(0, weight=0, minsize=HANDOVER_PANEL_WIDTH)
+            self.window.minsize(self.minimum_width + HANDOVER_PANEL_WIDTH, self.minimum_height)
+            self.handover_added_width = (max(self.minimum_width, width) + HANDOVER_PANEL_WIDTH - width) if normal else 0
             if normal:
                 left = x - self.handover_added_width
                 desktop_left = self.window.winfo_vrootx()
@@ -4626,9 +4728,9 @@ class IntegrationApp:
         else:
             self.handover_card.grid_remove()
             self.body.columnconfigure(0, weight=0, minsize=0)
-            self.window.minsize(1000, self.minimum_height)
+            self.window.minsize(self.minimum_width, self.minimum_height)
             if normal and self.handover_added_width:
-                target_width = max(1000, width - self.handover_added_width)
+                target_width = max(self.minimum_width, width - self.handover_added_width)
                 self.window.geometry("{}x{}+{}+{}".format(target_width, height, x + self.handover_left_shift, y))
             self.handover_added_width = 0
             self.handover_left_shift = 0

@@ -6,7 +6,10 @@
 
 ## 1. 지금 상태
 - 배포 버전: `channels/stable.json`을 본다(여기에 따로 적지 않는다). 드라이브 `일 → CNC 스크립트`의 `지후니우스.exe`는 배포 때마다 그 버전으로 바꾼다(파일 설명에 버전).
-- 진행 중인 작업: 없음. 배포하지 않은 검토용도 없음.
+- **진행 중 — 세척일보 1차·2차 TC**(요청 2026-12-04): "일단 지금은 시안부터"라서 시안만 올렸고 `src/wash_log.py`는 손대지 않았다. 시안은 claude.ai 디자인 캔버스 <https://claude.ai/artifact/SBcv9tnBP4JpS3Q9fN7QK1>(고칠 때는 artifact 도구로 `project/*.dc.html`을 읽어 고친다).
+  - 정해진 것: 버튼 **하나**로 1차세척 → 10분 건조 → 2차세척 → 10분 건조, 과정 중인 판은 노랑·초록과 다른 색, 버튼 자리는 **투입 왼쪽**, 10분 알람.
+  - 답을 기다리는 것(답을 들은 뒤에 만든다): 과정 중 색을 한 가지로 할지 1차·2차를 다르게 할지, TC가 끝난 판의 색, 알람이 울릴 PC(누른 PC만 / 세척일보를 켠 모든 PC)와 소리, 건조 중에 다시 누르면 취소되는 방식, 세척일보 기본 폭을 320 → 350으로 넓힐지(지금 폭에서는 제목이 긴 판의 버튼 줄이 빠듯하다).
+- **배포하지 않은 것 — 메인 창 최소 폭**(작업 브랜치 `claude/adoring-hawking-bafa4m`): 예전 고정 1000 → 화면이 잘리지 않는 폭(100% 배율에서 905쯤)까지 좁힐 수 있다. 다음 배포에 함께 나가며 안내문에 적는다.
 
 ## 2. 사용자에게 확인받을 것
 현장(Windows·실제 공유폴더·MES/POP)은 여기서 볼 수 없다. 오류 기록 기능은 없앴으므로(2026.11.24.1) 문제가 생기면 사용자가 알림 창 문구나 화면 사진을 보내 줘야 한다.
@@ -17,6 +20,7 @@
 - 밤새 켜 둔 PC에서 POP 검사일 칸(밤 12시)·날짜 폴더 칸(오전 8시)이 바뀌는지.
 - exe로 켠 PC에서 업데이트 뒤에도 폴더에 exe 하나만 남는지, 다른 PC에서 "PC 보호" 창이나 백신이 막지 않는지.
 - 2026.11.26.x의 화면 배치(설비 보드 오른쪽·작업 기록 아래)와 인수인계 펼칠 때의 모습이 실제 화면(맑은 고딕·165% 배율)에서 괜찮은지.
+- 메인 창을 가장 좁게 줄였을 때 실제 화면(맑은 고딕)에서 잘리는 글자·버튼이 없는지(배포 뒤). 여기서는 나눔고딕으로만 봤다.
 
 물어 놓고 답을 못 들은 것(다시 묻지는 말고, 관련 작업을 할 때 확인):
 - 공유 저장 위치를 생산공유폴더로 실제로 옮겼는지(프로그램은 두 위치를 다 안다 — `src/storage_location.py`, 옮기는 도구 `tools/storage_move.py`).
@@ -38,14 +42,14 @@
 - **실행**: exe는 안에 든 `.pyw`를 `%LOCALAPPDATA%\Jihunius\app`에 풀고 켤 뿐이다(안의 것이 더 새 버전일 때만 풂). 그 `.pyw`가 실행기(`update_engine.launch`)가 되어 이 PC의 보관함에서 가장 새 버전을 골라 자식 프로세스로 켠다.
 - **업데이트**: 켜진 프로그램이 새 버전을 받아 두고 끝나면 실행기가 그 버전을 시험 삼아 켠다. 시작을 마치면 확정, 아니면 이전 버전으로 되돌리고 그 버전은 다시 받지 않는다. 켜진 뒤에 원본 `.pyw`도 바꾼다(원본 교체). exe 자체는 바꾸지 않는다.
 - **다른 PC 따라오기**: 배포된 최신 버전으로 켜진 PC가 공유폴더의 `지후니우스_적용버전.json`에 그 버전을 적고(`publish_fleet`), 다른 PC의 실행기가 켤 때 읽어 같은 방식으로 받아 켠다(`follow_fleet`). 표시는 어느 배포 버전인지만 알리고 파일은 늘 공개 배포 주소에서 받는다. 설명은 README "업데이트 사용".
-- **세척완료·MES 정렬**은 실제 MES/POP 화면을 읽고 누른다. 화면이 달라져 멈추면 사용자가 보낸 화면으로 고치고, 구조를 알아내야 하면 점검 프로그램을 만들어 보낸다(`tools/build_mes_probe.py`, `tools/build_pop_probe.py`). `wash_log.py`(세척일보)는 `test_release_package`가 기준본에 고정하고 있어 고치려면 그 테스트의 승인 목록을 같이 바꾼다.
+- **세척완료·MES 정렬**은 실제 MES/POP 화면을 읽고 누른다. 화면이 달라져 멈추면 사용자가 보낸 화면으로 고치고, 구조를 알아내야 하면 점검 프로그램을 만들어 보낸다(`tools/build_mes_probe.py`, `tools/build_pop_probe.py`). `wash_log.py`(세척일보)와 `host/stl_finder.py`(STL찾기)는 `test_release_package`가 기준본에 고정하고 있어 고치려면 그 테스트의 승인 목록을 같이 바꾼다.
 - **NC Gate**(설비 조회 서버)는 호기마다 한 대씩 있고, 어느 것에 물어도 모든 호기의 값을 같게 준다(245는 4호기, 248은 1호기의 것 — 현장에서 두 곳을 같은 순간에 읽어 확인). 그 호기 쪽이 꺼지면 그 주소로는 조회가 안 된다.
 - **소재 사용량 조사**는 수집 담당 PC 한 대가 집계한다(기록은 그 PC의 `%LOCALAPPDATA%\MaterialCounter`). 집계가 바뀌는 수정은 그 PC가 업데이트돼야 반영된다.
 
 ## 5. 이 환경(Claude Code 클라우드)에서 일하는 법
 - 테스트: `apt-get update && apt-get install -y python3-tk` 뒤 `/usr/bin/python3.12 tools/run_tests.py [이름 일부]`. 기본 `python3`에는 tkinter가 없다.
 - exe: `apt-get install -y gcc-mingw-w64-x86-64` 뒤 `tools/build_launcher.py`. exe를 실제로 실행하는 테스트는 wine이 있을 때만 돈다(`tests/test_launcher.py` 머리말).
-- 화면 확인: 테스트의 틀(`tests/test_main_window_placement.py`의 `setUp`)로 실제 창을 띄우고 `import -window root`로 찍는다. 시계·공유폴더가 걸린 것은 가짜 값으로 바꿔 넘긴다(예: `tests/test_pop_date_rollover.py`).
+- 화면 확인: 테스트의 틀(`tests/test_main_window_placement.py`의 `setUp`)로 실제 창을 띄우고 `import -window root`로 찍는다. 같은 프로세스에서 `tk scaling`을 바꾸면 그 뒤에 여는 창도 그 배율을 물려받고, Xvfb 화면 크기에 따라 기본 배율이 달라지므로 배율은 늘 직접 정한다. 시계·공유폴더가 걸린 것은 가짜 값으로 바꿔 넘긴다(예: `tests/test_pop_date_rollover.py`).
 - 프로그램을 통째로 실행해 볼 때는 저장소 밖 폴더에 복사하고 `LOCALAPPDATA`를 임시 폴더로 준다. 공유폴더 대신 쓸 경로는 `JIHUNIUS_UPDATE_MARKER`(적용 버전 표시), `JIHUNIUS_STORAGE_STATE`(저장 위치 기억)로 준다.
 - 검토용: `SUITE_APP_VERSION`을 PC에 있는 것보다 큰 새 번호로 올려 빌드하고, `tools/build_launcher.py --app apps/jihunius/app.pyw`로 만든 exe를 사용자에게 보낸다. 배포는 같은 번호로 `prepare_release.py`(같은 바이트가 나와야 한다).
 - 배포 뒤 확인: 공개 주소 `raw.githubusercontent.com/…/main/channels/stable.json`이 새 버전을 가리키는지(반영까지 1분쯤 걸릴 수 있음).
