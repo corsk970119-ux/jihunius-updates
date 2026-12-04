@@ -1,20 +1,20 @@
-"""저장 위치 옮기기(서버가 바뀔 때) — 지후니우스의 공유 자료를 미리 백업해 두었다가, 새 경로가 정해지는 날 그곳으로 옮기는 프로그램.
+"""저장 위치 옮기기(서버가 바뀔 때) — 지후니우스의 공유 자료를 백업해 두었다가, 새 경로가 정해지면 그곳에 넣는 프로그램.
 
     이 파일을 '지후니우스_저장위치_옮기기.pyw'로 복사해 회사 PC에서 더블클릭합니다(Python 3.8 이상, 추가 설치 없음).
 
 생산공유폴더 서버가 없어지는데 새 경로는 그날이 돼야 알 수 있어(사용자 2026-12-04), 경로를 이 프로그램에서 그날 고릅니다.
+이 프로그램은 자료만 다룹니다. 지후니우스가 새 위치를 쓰게 하는 것은 따로, 새 경로를 넣은 버전을 배포해서 합니다
+(사용자 2026-12-04 "지후니우스 설정을 건드리는게 아니라 백업 원하는 경로에 옮기기 도구").
 
 1. [① 백업]  지금 위치의 자료를 통째로 이 PC의 백업 폴더에 복사하고 파일마다 다시 읽어 대조합니다.
              지금 위치는 읽기만 합니다. 누를 때마다 날짜·시각 이름의 폴더가 새로 생기고, 이전 백업은 지우지 않습니다.
-             백업한 뒤에 저장된 것은 그 백업에 없으므로, 서버가 꺼지기 직전에 한 번 더 누릅니다.
-2. [② 새 위치로 옮기기]  새 경로가 정해진 날, 모든 PC에서 지후니우스를 끄고 '새 위치' 칸에 그 폴더를 넣은 뒤 누릅니다.
+             백업한 뒤에 저장된 것은 그 백업에 없으므로, 서버가 꺼지기 직전에(지후니우스를 모두 끄고) 누릅니다.
+2. [② 새 위치에 넣기]  새 경로가 정해지면 '새 위치' 칸에 그 폴더를 넣고 누릅니다.
              지금 위치가 아직 열리면 거기서 한 번 더 백업하고, 가장 최근 백업을 새 위치에 넣어 파일마다 대조한 다음
-             → 새 위치에 '옮김 완료' 표시 → 안내 파일(다른 PC가 따라오게) → 이 PC가 새 위치를 쓰도록 기억.
-   다른 PC  지후니우스(2026.12.04.1 이상)를 다시 켜면 안내를 보고 넘어옵니다. 넘어오지 않는 PC에서는 이 프로그램을
-             실행해 같은 '새 위치'를 넣고 [②]를 누르면, 자료는 건드리지 않고 그 PC만 새 위치로 맞춥니다.
+             새 위치에 '옮김 완료' 표시를 남깁니다. 끝나면 결과 글에 나오는 새 위치 경로를 보내 그 경로로 배포합니다.
 
-'옮김 완료' 표시·안내 파일·이 PC의 기억 파일은 src/storage_location.py와 같은 모양이어야 합니다
-(tests/test_storage_relocate.py가 확인). 제품(지후니우스)에는 들어가지 않는 별도 프로그램입니다.
+'옮김 완료' 표시 파일과 폴더 이름은 src/storage_location.py와 같아야 합니다(tests/test_storage_relocate.py가 확인).
+제품(지후니우스)에는 들어가지 않는 별도 프로그램입니다.
 """
 import ctypes
 import hashlib
@@ -28,12 +28,9 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-TOOL_VERSION = 'R1'
-REQUIRED_APP_VERSION = '2026.12.04.1'   # 안내 파일을 따라가는 첫 지후니우스 버전
-PERSONAL = r'\\192.168.0.254\내부공유폴더\생산관리\일일 업무 보고\최지훈'   # 서버가 없어졌을 때 PC들이 안내를 찾는 곳
-FIRST_ROOT = r'\\srvc5352374b\생산공유폴더\지후니우스 저장'                  # 처음 옮긴 위치(step 1)
+TOOL_VERSION = 'R2'
+FIRST_ROOT = r'\\srvc5352374b\생산공유폴더\지후니우스 저장'   # 지금 쓰는 위치(2026-11-17에 옮긴 곳)
 MARKER_NAME = '저장위치_옮김완료.json'
-POINTER_NAME = '지후니우스_저장위치_안내.json'
 READY_NAME = '준비된 PC'
 UPDATE_MARKER_NAME = '지후니우스_적용버전.json'
 NEW_NAMES = {'wash': '세척일보', 'handover': '인수인계', 'protrusion': '돌출량 표', 'special': '특수 돌출량',
@@ -141,50 +138,12 @@ def clean_path(text):
     return text
 
 
-# ── 이 PC가 기억하는 저장 위치(src/storage_location.py와 같은 파일·같은 모양) ─────────────
-
-def state_path():
-    override = os.environ.get('JIHUNIUS_STORAGE_STATE')
-    if override:
-        return Path(override)
-    return Path(os.environ.get('LOCALAPPDATA') or str(Path.home())) / 'Jihunius' / 'storage_location.json'
-
-
-def read_state():
-    """(경로, step, 바로 전 위치 또는 None). 옮긴 위치를 쓴 적이 없는 PC는 None."""
-    try:
-        value = read_json(state_path(), 65536)
-    except (OSError, ValueError):
-        return None
-    if not isinstance(value, dict) or value.get('moved') is not True:
-        return None
-    if value.get('version') == 1:
-        return (FIRST_ROOT, 1, None) if value.get('root') == FIRST_ROOT else None
-    if value.get('version') == 2:
-        place, step, previous = value.get('root'), value.get('step'), value.get('previous')
-        if (isinstance(place, str) and place.strip() and type(step) is int and step >= 2
-                and (previous is None or isinstance(previous, str))):
-            return place, step, previous or None
-    return None
-
-
-def write_state(place, step, previous):
-    path = state_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    write_json(path, {'version': 2, 'moved': True, 'root': str(place), 'step': int(step),
-                      'previous': str(previous) if previous else None})
-    if read_state() != (str(place), int(step), str(previous) if previous else None):
-        raise RelocateError('이 PC의 기억 파일을 쓰지 못했습니다: {}'.format(path))
-
-
-def current_place():
-    """이 PC가 지금 쓰는 위치(기억이 없으면 처음 옮긴 위치)."""
-    state = read_state()
-    return state[0] if state is not None else FIRST_ROOT
-
-
 def marker_step(place):
-    """그 위치의 '옮김 완료' 표시에 적힌 step. 표시가 없거나 못 읽으면 0, 적혀 있지 않으면 1."""
+    """그 위치의 '옮김 완료' 표시에 적힌 step(몇 번째로 옮긴 곳인지). 표시가 없거나 못 읽으면 0, 적혀 있지 않으면 1.
+
+    지금 쓰는 생산공유폴더의 표시에는 step이 없습니다(1). 이 프로그램이 남기는 표시에는 2부터 적습니다 — 서버를 옮기는
+    쪽에서 폴더째 복사해 와 예전 표시가 딸려 온 것과, 이 프로그램으로 옮기기를 끝낸 것을 가려내려는 것입니다.
+    """
     def read():
         value = read_json(os.path.join(str(place), MARKER_NAME), 65536)
         if not isinstance(value, dict) or value.get('version') != 1 or value.get('moved') is not True:
@@ -192,39 +151,6 @@ def marker_step(place):
         step = value.get('step', 1)
         return step if type(step) is int and step >= 1 else 0
     return bounded(read, default=0)
-
-
-def version_tuple(text):
-    return tuple(int(part) for part in str(text).split('.'))
-
-
-def installed_app_version():
-    """이 PC에 설치 기록이 있는 지후니우스 중 가장 새 버전(없으면 None)."""
-    base = Path(os.environ.get('LOCALAPPDATA') or str(Path.home())) / 'JihuniusTools' / 'desktop-v1'
-    best = None
-    try:
-        states = list(base.glob('*/state.json'))
-    except OSError:
-        return None
-    for state in states:
-        try:
-            version = str(read_json(state, 1024 * 1024)['current']['version'])
-            if best is None or version_tuple(version) > version_tuple(best):
-                best = version
-        except (OSError, ValueError, KeyError, TypeError):
-            pass
-    return best
-
-
-def app_note():
-    version = installed_app_version()
-    try:
-        if version is not None and version_tuple(version) >= version_tuple(REQUIRED_APP_VERSION):
-            return '이 PC의 지후니우스: {} (새 위치를 따라가는 버전)'.format(version)
-    except ValueError:
-        pass
-    return ('※ 이 PC의 지후니우스: {} → {} 이상으로 업데이트해야 새 위치를 씁니다(지후니우스 창의 [업데이트]).'.format(
-        version or '설치 기록 없음', REQUIRED_APP_VERSION))
 
 
 # ── 파일 다루기 ──────────────────────────────────────────────────────────────────
@@ -235,8 +161,8 @@ def transient(name):
 
 
 def restorable(parts):
-    """백업에는 담지만 새 위치에는 넣지 않는 것: 예전 위치의 표시·안내·적용 버전 표시, 실행 중 표시."""
-    if len(parts) == 1 and parts[0] in (MARKER_NAME, POINTER_NAME, UPDATE_MARKER_NAME):
+    """백업에는 담지만 새 위치에는 넣지 않는 것: 예전 위치의 '옮김 완료' 표시·적용 버전 표시·준비된 PC 목록, 실행 중 표시."""
+    if len(parts) == 1 and parts[0] in (MARKER_NAME, UPDATE_MARKER_NAME):
         return False
     if parts[0] == READY_NAME:
         return False
@@ -401,8 +327,8 @@ def backup(source, backup_parent, log=lambda text: None):
         lines += listed(changing)
     if str(backup_parent).startswith(('\\\\', '//')):
         lines += ['', '※ 백업 폴더가 네트워크 위치입니다. 없어지는 서버가 아닌지 확인해 주세요.']
-    lines += ['', '이 백업 뒤에 저장된 것은 여기에 없습니다. 서버가 꺼지기 직전에 [① 백업]을 한 번 더 눌러 주세요.',
-              '새 경로가 정해지면 이 PC에서 [② 새 위치로 옮기기]를 누르면 됩니다.']
+    lines += ['', '이 백업 뒤에 저장된 것은 여기에 없습니다(그 뒤에 또 저장했다면 [① 백업]을 한 번 더).',
+              '새 경로가 정해지면 이 PC에서 "새 위치" 칸에 넣고 [② 새 위치에 넣기]를 누르면 됩니다.']
     info = {'folder': target, 'data': target / DATA_NAME, 'manifest': manifest}
     return info, '\n'.join(lines)
 
@@ -457,7 +383,7 @@ def backup_line(info):
     return line
 
 
-# ── ② 새 위치로 옮기기 ─────────────────────────────────────────────────────────────
+# ── ② 새 위치에 넣기 ─────────────────────────────────────────────────────────────
 
 def has_data(new_root):
     for name in NEW_NAMES.values():
@@ -472,7 +398,7 @@ def has_data(new_root):
 
 def foreign_entries(folder):
     """고른 폴더에 지후니우스 것이 아닌 항목이 있는지(있으면 그 안에 '지후니우스 저장'을 만들자고 물어봅니다)."""
-    known = set(NEW_NAMES.values()) | {RECORD_NAME, READY_NAME, MARKER_NAME, POINTER_NAME, UPDATE_MARKER_NAME}
+    known = set(NEW_NAMES.values()) | {RECORD_NAME, READY_NAME, MARKER_NAME, UPDATE_MARKER_NAME}
 
     def look():
         with os.scandir(str(folder)) as entries:
@@ -495,33 +421,8 @@ def check_writable(new_root):
                 pass
 
 
-def write_pointer(place, new_root, step, source):
-    value = {'version': 1, 'next': str(new_root), 'step': step, 'from': str(source),
-             'at': datetime.now().isoformat(timespec='seconds'), 'by': socket.gethostname()}
-
-    def work():
-        if not os.path.isdir(str(place)):
-            return False
-        write_json(Path(str(place)) / POINTER_NAME, value)
-        return read_json(Path(str(place)) / POINTER_NAME, 65536).get('next') == str(new_root)
-    return bool(bounded(work, default=False))
-
-
-def point_this_pc(new_root, step, state):
-    """이미 옮겨진 위치를 이 PC가 쓰게 합니다(자료는 건드리지 않음)."""
-    if state is not None and same(state[0], new_root):
-        return '\n'.join(['이 PC는 이미 이 위치를 쓰고 있습니다. 바꾼 것이 없습니다.', '위치: {}'.format(state[0]), '', app_note()])
-    if state is not None and state[1] > step:
-        raise RelocateError('이 PC는 이미 더 나중에 옮긴 위치를 쓰고 있습니다: {}\n넣은 경로는 그 전의 위치입니다: {}'.format(state[0], new_root))
-    write_state(new_root, step, state[0] if state is not None else None)
-    return '\n'.join(['이 PC를 새 위치로 맞췄습니다 · {}'.format(datetime.now().strftime('%Y-%m-%d %H:%M:%S')),
-                      'PC {}'.format(socket.gethostname()), '새 위치: {}'.format(new_root),
-                      '(이미 옮겨져 있는 위치라 자료는 건드리지 않았습니다)', '',
-                      '지후니우스를 완전 종료했다가 다시 켜면 새 위치를 씁니다.', app_note()])
-
-
 def relocate(source, backup_parent, new_root, log=lambda text: None, decide=lambda kind, text: True):
-    """자료를 새 위치로 옮기고 이 PC와 다른 PC가 그 위치를 쓰게 합니다. 결과 글을 돌려줍니다.
+    """가장 최근 백업을 새 위치에 넣고 '옮김 완료' 표시를 남깁니다(지후니우스의 설정은 건드리지 않음). 결과 글을 돌려줍니다.
 
     decide(kind, text): 'start'(시작해도 되는지)·'existing'(백업 없이 새 위치에 있는 자료를 쓸지)·'fresh'(빈 상태로 시작할지)·
     'partial'(넣지 못한 파일을 빼고 계속할지)는 True/False, 'conflict'(새 위치에 내용이 다른 파일이 있을 때)는
@@ -529,12 +430,11 @@ def relocate(source, backup_parent, new_root, log=lambda text: None, decide=lamb
     """
     source, new_root = clean_path(source), clean_path(new_root)
     if not new_root:
-        raise RelocateError("'새 위치' 칸에 옮길 폴더를 넣어 주세요.")
+        raise RelocateError("'새 위치' 칸에 자료를 넣을 폴더를 넣어 주세요.")
     if not source:
         raise RelocateError("'지금 위치' 칸이 비어 있습니다.")
     if same(source, new_root):
         raise RelocateError('새 위치가 지금 위치와 같습니다. 바꾼 것이 없습니다.\n위치: {}'.format(new_root))
-    state = read_state()
     log('새 위치를 확인하는 중…')
     exists = reachable(new_root)
     if not exists and not reachable(os.path.dirname(new_root)):
@@ -543,17 +443,17 @@ def relocate(source, backup_parent, new_root, log=lambda text: None, decide=lamb
     alive = reachable(source)
     backups = find_backups(backup_parent)
     chosen = backups[0] if backups else plain_copy(backup_parent)
-    # 지금 위치가 몇 번째로 옮긴 곳인지: 이 PC의 기억 → 그 위치의 표시 → 백업에 적어 둔 것 순서로 압니다.
-    if state is not None and same(state[0], source):
-        source_step = state[1]
-    elif alive:
+    # 지금 위치가 몇 번째로 옮긴 곳인지: 그 위치의 표시 → 백업에 적어 둔 것 순서로 압니다.
+    if alive:
         source_step = max(1, marker_step(source))
     else:
         noted = chosen['manifest'].get('step') if chosen is not None else None
         source_step = noted if type(noted) is int and noted >= 1 else 1
     found_step = marker_step(new_root) if exists else 0
     if found_step >= 2 and found_step > source_step:
-        return point_this_pc(new_root, found_step, state)        # 다른 PC에서 이미 옮겨 놓은 위치
+        # 이미 이 프로그램으로 옮기기를 끝낸 곳입니다. 다시 넣으면 그 뒤에 저장된 것을 예전 내용으로 덮어쓸 수 있습니다.
+        return '\n'.join(['새 위치에는 이미 옮기기가 끝나 있습니다. 다시 넣지 않았고, 바꾼 것이 없습니다.', '',
+                          '새 위치 경로(배포할 때 넣을 경로):', new_root])
 
     if not alive and chosen is not None and not same(chosen['manifest'].get('from'), source) and chosen['manifest'].get('at'):
         source_note = '  (백업한 곳: {})'.format(chosen['manifest'].get('from'))
@@ -568,15 +468,17 @@ def relocate(source, backup_parent, new_root, log=lambda text: None, decide=lamb
         question += ['지금 위치는 열리지 않고, 백업 폴더에 백업도 없습니다.', '  백업 폴더: {}'.format(backup_parent)]
     if not new_root.startswith('\\\\') and os.name == 'nt':
         question += ['', '※ 새 위치가 이 PC 안의 폴더로 보입니다. 다른 PC는 이 위치를 볼 수 없습니다.']
-    question += ['', '모든 PC에서 지후니우스를 완전 종료했나요?(트레이 포함)',
-                 '끝나면 이 PC와, 안내를 본 다른 PC가 새 위치를 씁니다. 이전 위치로 되돌아가지 않습니다.', '', '지금 옮길까요?']
+    if alive:
+        question += ['', '모든 PC에서 지후니우스를 완전 종료했나요?(트레이 포함)',
+                     '켜져 있는 PC가 지금부터 저장하는 것은 새 위치에 들어가지 않습니다.']
+    question += ['', '지금 위치와 백업은 그대로 둡니다. 지후니우스의 설정도 건드리지 않습니다.', '', '새 위치에 넣을까요?']
     if not decide('start', '\n'.join(question)):
         raise RelocateError('취소했습니다. 바꾼 것이 없습니다.')
 
     notes = []
     if alive:
         chosen, _report = backup(source, backup_parent, log)
-        notes.append('옮기기 직전에 지금 위치를 한 번 더 백업했습니다: {}'.format(chosen['folder']))
+        notes.append('넣기 직전에 지금 위치를 한 번 더 백업했습니다: {}'.format(chosen['folder']))
     if not exists:
         try:
             os.makedirs(new_root, exist_ok=True)
@@ -674,7 +576,7 @@ def relocate(source, backup_parent, new_root, log=lambda text: None, decide=lamb
                     '[취소]하면 옮김 완료로 표시하지 않습니다(원인을 고친 뒤 [②]를 다시 누르면 이어서 합니다).').format(
                         len(lost), '\n'.join(listed('{} · {}'.format(name, reason) for name, reason in sorted(lost.items()))))
             if not decide('partial', text):
-                raise RelocateError('멈췄습니다. 옮김 완료로 표시하지 않았고, 이 PC와 다른 PC는 아직 이전 위치를 씁니다.\n'
+                raise RelocateError('멈췄습니다. 옮김 완료로 표시하지 않았습니다.\n'
                                     '넣지 못한 파일:\n' + '\n'.join(listed('{} · {}'.format(name, reason)
                                                                      for name, reason in sorted(lost.items()))))
 
@@ -694,14 +596,10 @@ def relocate(source, backup_parent, new_root, log=lambda text: None, decide=lamb
         if marker_step(new_root) != step:
             raise OSError('표시 파일을 다시 읽지 못했습니다')
     except OSError as error:
-        raise RelocateError('새 위치에 "옮김 완료" 표시를 쓰지 못했습니다. 이 PC와 다른 PC는 아직 이전 위치를 씁니다.\n'
+        raise RelocateError('자료는 넣었지만 새 위치에 "옮김 완료" 표시를 쓰지 못했습니다.\n'
                             '[②]를 다시 누르면 이어서 합니다.\n(' + explain(error) + ')')
-    write_state(new_root, step, source)
-    log('다른 PC가 따라오도록 안내를 남기는 중…(서버가 없어졌으면 조금 걸립니다)')
-    left = [(label, place, write_pointer(place, new_root, step, source))
-            for label, place in (('지금까지 쓰던 위치', source), ('개인 폴더', PERSONAL))]
 
-    lines = ['지후니우스 저장 위치 옮기기 완료 · {}'.format(datetime.now().strftime('%Y-%m-%d %H:%M:%S')),
+    lines = ['지후니우스 저장 자료를 새 위치에 넣었습니다 · {}'.format(datetime.now().strftime('%Y-%m-%d %H:%M:%S')),
              'PC {}'.format(socket.gethostname()), '이전: {}'.format(source), '새 위치: {}'.format(new_root), '']
     if chosen is not None:
         lines += ['넣은 자료: {} ({})'.format(backup_line(chosen), chosen['folder']),
@@ -715,17 +613,9 @@ def relocate(source, backup_parent, new_root, log=lambda text: None, decide=lamb
         lines += ['※ 넣지 못한 파일 {}개:'.format(len(lost))]
         lines += listed('{} · {}'.format(name, reason) for name, reason in sorted(lost.items()))
     lines += notes
-    lines += ['', '이 PC: 새 위치를 쓰도록 맞췄습니다. ' + app_note(), '', '다른 PC가 따라오게 남긴 안내:']
-    lines += ['  {}: {} ({})'.format(label, '남김' if ok else '남기지 못함(열리지 않음)', place) for label, place, ok in left]
-    if any(ok for _label, _place, ok in left):
-        lines += ['', '다른 PC: 지후니우스({} 이상)를 완전 종료했다가 다시 켜면 새 위치로 넘어옵니다.'.format(REQUIRED_APP_VERSION),
-                  '  넘어오지 않는 PC에서는 이 프로그램을 실행해 "새 위치" 칸에 같은 경로를 넣고 [②]를 누르면 그 PC만 맞춥니다.']
-    else:
-        lines += ['', '안내를 남길 곳이 열리지 않아 다른 PC는 저절로 넘어오지 않습니다.',
-                  '다른 PC마다: 지후니우스를 {} 이상으로 업데이트하고, 이 프로그램을 실행해 "새 위치" 칸에 같은 경로를 넣고'.format(
-                      REQUIRED_APP_VERSION), '  [②]를 누르면 그 PC를 새 위치로 맞춥니다(자료는 건드리지 않음).']
-    lines += ['', '다음: 지후니우스를 켜서 세척일보·인수인계·돌출량 표·특수 돌출량·소재 사용량 조사가 그대로 보이는지 확인해 주세요.',
-              '백업 폴더는 확인이 끝날 때까지 지우지 마세요.']
+    lines += ['', '지후니우스는 아직 이전 위치를 봅니다. 새 위치를 쓰게 하려면 아래 경로를 넣은 버전을 배포해야 합니다.',
+              '새 위치 경로(이 줄을 그대로 보내 주세요):', new_root, '',
+              '백업 폴더는 새 위치에서 잘 되는 것을 확인할 때까지 지우지 마세요.']
     report = '\n'.join(lines)
     try:
         (record / '서버 옮기기 결과 {}.txt'.format(stamp)).write_text(report, encoding='utf-8')
@@ -748,13 +638,13 @@ def main():
     root.geometry('920x680')
     frame = ttk.Frame(root, padding=12)
     frame.pack(fill='both', expand=True)
-    ttk.Label(frame, text='① 미리 백업(서버가 꺼지기 직전에 한 번 더) → ② 새 경로가 정해지면, 모든 PC에서 지후니우스를 끄고 새 위치로 옮기기\n'
-                          '   다른 PC가 저절로 넘어오지 않으면 그 PC에서 이 프로그램을 실행해 같은 새 위치를 넣고 ②').pack(anchor='w')
+    ttk.Label(frame, text='① 서버가 꺼지기 전에, 모든 PC에서 지후니우스를 끄고 백업 → ② 새 경로가 정해지면 그 폴더를 "새 위치"에 넣고 넣기\n'
+                          '   자료만 다룹니다. 지후니우스가 새 위치를 쓰게 하는 것은 그 경로를 넣은 버전을 배포해서 합니다.').pack(anchor='w')
     paths = ttk.Frame(frame)
     paths.pack(fill='x', pady=(8, 4))
-    values = {'source': tk.StringVar(value=current_place()), 'backup': tk.StringVar(value=default_backup_folder()),
+    values = {'source': tk.StringVar(value=FIRST_ROOT), 'backup': tk.StringVar(value=default_backup_folder()),
               'target': tk.StringVar(value='')}
-    rows = (('source', '지금 위치', False), ('backup', '백업 폴더(이 PC)', True), ('target', '새 위치(그날 넣음)', True))
+    rows = (('source', '지금 위치', False), ('backup', '백업 폴더(이 PC)', True), ('target', '새 위치', True))
     for row, (key, label, browse) in enumerate(rows):
         ttk.Label(paths, text=label, width=20).grid(row=row, column=0, sticky='w', pady=2)
         ttk.Entry(paths, textvariable=values[key]).grid(row=row, column=1, sticky='ew', pady=2)
@@ -768,11 +658,11 @@ def main():
     bar = ttk.Frame(frame)
     bar.pack(fill='x', pady=(4, 8))
     buttons = {}
-    for key, label in (('backup', '① 백업'), ('move', '② 새 위치로 옮기기'), ('copy', '결과 복사')):
+    for key, label in (('backup', '① 백업'), ('move', '② 새 위치에 넣기'), ('copy', '결과 복사')):
         buttons[key] = ttk.Button(bar, text=label)
         buttons[key].pack(side='left', padx=(0, 8))
     buttons['copy'].configure(state='disabled')
-    status = tk.StringVar(value='오늘은 [① 백업]만 누르면 됩니다. "새 위치" 칸은 새 경로가 정해진 날에 넣습니다.')
+    status = tk.StringVar(value='먼저 [① 백업]을 눌러 주세요. "새 위치" 칸은 새 경로가 정해진 뒤에 넣습니다.')
     ttk.Label(frame, textvariable=status).pack(anchor='w')
     text = tk.Text(frame, wrap='word', font=('맑은 고딕', 10))
     text.pack(fill='both', expand=True, pady=(6, 0))
@@ -808,13 +698,13 @@ def main():
         if action == 'move':
             target = clean_path(values['target'].get())
             if not target:
-                messagebox.showinfo('새 위치', '"새 위치" 칸에 옮길 폴더를 넣어 주세요.\n(새 경로가 정해진 날에 누르는 버튼입니다)', parent=root)
+                messagebox.showinfo('새 위치', '"새 위치" 칸에 자료를 넣을 폴더를 넣어 주세요.\n(새 경로가 정해진 뒤에 누르는 버튼입니다)', parent=root)
                 return
             values['target'].set(target)
             extra = foreign_entries(target)
             inside = os.path.join(target, SUGGESTED_NAME)
             if extra and marker_step(inside) >= 2:
-                values['target'].set(inside)                     # 다른 PC에서 이미 그 안에 옮겨 둔 경우
+                values['target'].set(inside)                     # 이미 그 안에 옮겨 둔 경우
             elif extra and not same(os.path.basename(target), SUGGESTED_NAME):
                 answer = messagebox.askyesnocancel(
                     '새 위치', '고른 폴더에 다른 파일·폴더가 있습니다({} 등 {}개).\n\n'
@@ -854,7 +744,7 @@ def main():
                 buttons[key].configure(state='normal')
             saved = ''
             try:
-                name = '저장위치{}결과_{}.txt'.format({'backup': '백업', 'move': '옮기기'}[action],
+                name = '저장위치{}결과_{}.txt'.format({'backup': '백업', 'move': '새위치'}[action],
                                                  datetime.now().strftime('%Y%m%d-%H%M%S'))
                 (Path(sys.argv[0]).resolve().parent / name).write_text(output, encoding='utf-8')
                 saved = ' · 파일로도 저장: ' + name

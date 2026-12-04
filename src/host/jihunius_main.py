@@ -3220,7 +3220,7 @@ def _suite_load_support(name, text):
     return module
 
 SuiteWindowState = ...  # build: tools/build_app.py
-# 공유 저장 위치(예전 개인 폴더 → 생산공유폴더 → 옮기는 날 정해지는 위치). src/storage_location.py
+# 공유 저장 위치(예전 개인 폴더 ↔ 생산공유폴더). src/storage_location.py
 SuiteStorage = ...  # build: tools/build_app.py
 
 
@@ -6032,7 +6032,7 @@ class IntegrationApp:
 
 
 
-SUITE_APP_VERSION = '2026.12.04.1'
+SUITE_APP_VERSION = '2026.12.03.2'
 SUITE_UPDATE_PROTOCOL = 1
 SuiteUpdater = ...  # build: tools/build_app.py
 def suite_update_marker():
@@ -6057,7 +6057,6 @@ def main():
         configure_windows_app_identity()
         import tkinter as tk
         # 저장 위치가 옮겨졌는지 창을 만들기 전에 한 번 확인합니다(잠깐만 기다리고, 그 뒤로는 1분마다 따로 확인).
-        # 이미 한 번 옮긴 PC도 확인합니다: 서버가 바뀌어 한 번 더 옮겨졌으면 그 위치로 넘어갑니다.
         try:
             SuiteStorage.startup_check(SUITE_APP_VERSION)
         except Exception:
