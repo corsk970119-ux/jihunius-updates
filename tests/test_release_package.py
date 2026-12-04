@@ -70,6 +70,16 @@ def approved_stl_period_hint(text):
   text=text.replace(new,old)
  return text
 
+# Approved 2026-12-04 (사용자: "세척일보에 이제 1차tc 2차tc 기능을 넣어야함 … 10분 알람 타이머", "배포까지 해놔줘"):
+# 세척일보의 1차·2차 TC. 기존 정의에는 걸어 두는 줄만 더했고(아래 이름들), 나머지는 전부 새 정의다.
+# - 새 함수(모듈): TC 상태 계산·버튼 글자·알림 글·알림창 띄우기·소리. 새 메서드(App): 버튼·색·시계·알림·창 넓히기.
+# - 기존 정의에 더한 것: App.__init__ 의 self.start_tc(), make_card 의 self.add_tc_button(pid), paint_card 의
+#   self.paint_tc(card,p), apply_op 의 `elif kind == 'tc'` 갈래, describe_operation 의 이름표 한 칸('tc').
+# 투입·포장완료·칸 편집·저장·되돌리기 등 기존 동작은 그대로 기준본에 고정돼 있다. 새 동작은 tests/test_wash_tc.py가 확인한다.
+WASH_TC_FUNCTIONS={'tc_stage','tc_button_text','tc_alarm_text','monitor_work_area','show_toast_noactivate','tc_alarm_sound'}
+WASH_TC_METHODS={'start_tc','add_tc_button','paint_tc','press_tc','tick_tc','show_tc_alarm','dismiss_tc_alarm','widen_for_tc'}
+WASH_TC_HOOKS={'start_tc','add_tc_button','paint_tc'}
+
 def approved_reader_limits(text):
  for new,old in APPROVED_READER_LIMITS:
   text=text.replace(new,old)
@@ -129,7 +139,25 @@ class PrivatePackageTests(unittest.TestCase):
     # refresh_note_notice 끝에서 깜빡임을 켜고 끄는 호출 한 줄 — self.blink_note_notice(unread). 읽음 처리·전송은 그대로.
     if (isinstance(node.value,ast.Call) and isinstance(node.value.func,ast.Attribute) and node.value.func.attr=='blink_note_notice'
         and isinstance(node.value.func.value,ast.Name) and node.value.func.value.id=='self'):return None
+    # Approved 2026-12-04 (TC): 걸어 두는 호출 세 줄 — self.start_tc() · self.add_tc_button(pid) · self.paint_tc(card,p).
+    if (isinstance(node.value,ast.Call) and isinstance(node.value.func,ast.Attribute) and node.value.func.attr in WASH_TC_HOOKS
+        and isinstance(node.value.func.value,ast.Name) and node.value.func.value.id=='self'):return None
     return self.generic_visit(node)
+   def visit_If(self,node):
+    # Approved 2026-12-04 (TC): apply_op 의 `elif kind == 'tc':` 갈래 하나. 빼고 나면 앞뒤 갈래가 예전처럼 이어진다.
+    node=self.generic_visit(node)
+    test=node.test
+    if (isinstance(test,ast.Compare) and isinstance(test.left,ast.Name) and test.left.id=='kind' and len(test.ops)==1
+        and isinstance(test.ops[0],ast.Eq) and isinstance(test.comparators[0],ast.Constant) and test.comparators[0].value=='tc'):
+     return node.orelse
+    return node
+   def visit_Dict(self,node):
+    # Approved 2026-12-04 (TC): describe_operation 의 작업 이름표에 'tc' 한 칸.
+    node=self.generic_visit(node)
+    keep=[i for i,key in enumerate(node.keys) if not (isinstance(key,ast.Constant) and key.value=='tc'
+          and isinstance(node.values[i],ast.Constant) and node.values[i].value=='TC 과정 변경')]
+    node.keys=[node.keys[i] for i in keep];node.values=[node.values[i] for i in keep]
+    return node
    def visit_Try(self,node):
     # Approved N3 visual: shared thin-scrollbar style call only (ttk layout/colors, no behavior).
     # Approved 2026-11-12: the same block also installs the shared Korean-input helper (install_korean_input).
@@ -160,6 +188,8 @@ class PrivatePackageTests(unittest.TestCase):
     node.body=[item for item in node.body if not (isinstance(item,ast.FunctionDef) and item.name=='after_ime')]
     # Approved 2026-11-16: the blink helper itself (버튼 색만 번갈아 칠함) is new; everything else stays pinned.
     node.body=[item for item in node.body if not (isinstance(item,ast.FunctionDef) and item.name=='blink_note_notice')]
+    # Approved 2026-12-04 (TC): 새 메서드들. 기존 메서드는 그대로 고정.
+    node.body=[item for item in node.body if not (isinstance(item,ast.FunctionDef) and item.name in WASH_TC_METHODS)]
     if node.name=='RoundedButton':
      for method in node.body:
       if isinstance(method,ast.FunctionDef) and method.name=='draw':
@@ -177,7 +207,7 @@ class PrivatePackageTests(unittest.TestCase):
     return self.generic_visit(node)
   old_defs={n.name:ast.dump(StripDiagnostics().visit(n),include_attributes=False) for n in ast.parse(old).body if isinstance(n,(ast.ClassDef,ast.FunctionDef))}
   for n in ast.parse((ROOT/'src/wash_log.py').read_text()).body:
-   if isinstance(n,(ast.ClassDef,ast.FunctionDef)) and n.name!='_diagnostic_error':
+   if isinstance(n,(ast.ClassDef,ast.FunctionDef)) and n.name!='_diagnostic_error' and n.name not in WASH_TC_FUNCTIONS:
     self.assertEqual(ast.dump(StripDiagnostics().visit(n),include_attributes=False),old_defs[n.name],n.name)
  def test_embedded_sources_match_reviewed_sources(self):
   payloads=assignments(ROOT/'apps/jihunius/app.pyw')['SUITE_COMPANIONS']

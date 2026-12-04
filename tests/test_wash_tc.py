@@ -1,0 +1,515 @@
+"""세척일보 1차·2차 TC (사용자 요청 2026-12-04).
+
+- 판마다 버튼 하나(투입 왼쪽)로 1차TC → 1차건조 → 2차TC → 2차건조. 과정마다 10분.
+- 10분이 끝나면 그 판이 빨강으로 깜빡이고 알림창·소리. 버튼을 누르면 다음 과정으로 넘어감.
+- 10분이 가는 중에 한 번 더 누르면 그 과정이 끝남(취소가 아님).
+- 1차는 하늘, 2차는 보라. 투입(노랑)·포장완료(초록)와 그 버튼들은 그대로.
+- 알림은 판에 적힌 시작 시각으로 PC마다 세므로 세척일보를 켠 모든 PC에서 뜸.
+"""
+import copy
+import importlib.util
+import json
+import os
+import tempfile
+import tkinter as tk
+import unittest
+import uuid
+from contextlib import ExitStack
+from datetime import datetime, timedelta
+from pathlib import Path
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+SKY, PURPLE, RED, YELLOW, GREEN = '#8ec5f2', '#c4aff0', '#c62f2f', '#f3d97a', '#9acba6'
+
+
+class Stub:
+    """업데이트·창 위치 보조(통합본에서 붙는 것)는 여기서 쓰지 않습니다."""
+    def __init__(self, *args, **kwargs):
+        self.active = False
+        self.ready = True
+
+    @staticmethod
+    def restore_draft(app):
+        pass
+
+
+def load(name='wash_log_tc_test'):
+    spec = importlib.util.spec_from_file_location(name, ROOT / 'src/wash_log.py')
+    module = importlib.util.module_from_spec(spec)
+    module.CompanionUpdateBridge = module.WashLogUpdateSave = module.CompanionWindowState = Stub
+    spec.loader.exec_module(module)
+    return module
+
+
+def ago(seconds):
+    return (datetime.now().astimezone() - timedelta(seconds=seconds)).isoformat(timespec='seconds')
+
+
+def plate(number, put='', washed=None, tc=None, kind=None, cells=3):
+    value = {'id': str(uuid.uuid4()), 'number': number, 'cells': ['업체{}'.format(number)] + [''] * (cells - 1), 'put': put}
+    if washed:
+        value['washed'] = washed
+    if tc is not None:
+        value['tc'] = tc
+    if kind:
+        value['type'] = kind
+    return value
+
+
+class StageTests(unittest.TestCase):
+    """화면 없이: 상태 계산, 버튼 글자, 저장."""
+    @classmethod
+    def setUpClass(cls):
+        cls.m = load('wash_log_tc_logic')
+
+    def at(self, seconds):
+        return self.moment - timedelta(seconds=seconds)
+
+    def setUp(self):
+        self.moment = datetime(2026, 12, 4, 14, 20, 0).astimezone()
+
+    def stage(self, tc):
+        if tc and isinstance(tc.get('at'), datetime):
+            tc = dict(tc, at=tc['at'].isoformat(timespec='seconds'))
+        return self.m.tc_stage({'tc': tc} if tc is not None else {}, self.moment)
+
+    def test_each_step_runs_ten_minutes_then_alarms_until_the_button_is_pressed(self):
+        self.assertEqual((self.m.TC_STEPS, self.m.TC_SECONDS), (('1차TC', '1차건조', '2차TC', '2차건조'), 600))
+        self.assertEqual(self.stage(None), ('idle', 0, 0))
+        for step in (1, 2, 3, 4):
+            with self.subTest(step=step):
+                self.assertEqual(self.stage({'step': step, 'at': self.at(0)}), ('run', step, 600))
+                self.assertEqual(self.stage({'step': step, 'at': self.at(599)}), ('run', step, 1))
+                self.assertEqual(self.stage({'step': step, 'at': self.at(600)}), ('alarm', step, 0))     # 딱 10분에 알람
+                self.assertEqual(self.stage({'step': step, 'at': self.at(3600)}), ('alarm', step, -3000))  # 누를 때까지 알람
+                ended = {'step': step, 'at': self.at(200).isoformat(), 'end': self.at(5).isoformat()}
+                self.assertEqual(self.stage(ended), ('done' if step == 4 else 'wait', step, 0))            # 끝낸 과정은 알람 없음
+
+    def test_unreadable_values_never_alarm_or_crash(self):
+        for tc in ('1차', 3, [], {}, {'step': 0, 'at': 'x'}, {'step': 5, 'at': self.at(0).isoformat()}, {'step': '1'}):
+            self.assertEqual(self.m.tc_stage({'tc': tc}, self.moment), ('idle', 0, 0), tc)
+        self.assertEqual(self.m.tc_stage({'tc': None}, self.moment), ('idle', 0, 0))                       # 되돌리기 뒤의 모습
+        for at in ('', None, '어제', '2026-12-04T14:00:00'):                                               # 시각을 읽을 수 없음(시간대 없음 포함)
+            self.assertEqual(self.m.tc_stage({'tc': {'step': 2, 'at': at}}, self.moment), ('wait', 2, 0), at)
+            self.assertEqual(self.m.tc_stage({'tc': {'step': 4, 'at': at}}, self.moment), ('done', 4, 0), at)
+        self.assertEqual(self.m.tc_stage({'tc': {'step': 2}}, self.moment), ('wait', 2, 0))
+
+    def test_button_says_the_time_left_while_running_and_the_next_step_otherwise(self):
+        text = self.m.tc_button_text
+        self.assertEqual(text('idle', 0, 0), '1차TC')
+        self.assertEqual([text('run', step, 461.2) for step in (1, 2, 3, 4)], ['TC 07:42', '건조 07:42', 'TC 07:42', '건조 07:42'])
+        self.assertEqual([text('run', 1, left) for left in (600, 599.9, 599, 60, 0.2)],
+                         ['TC 10:00', 'TC 10:00', 'TC 09:59', 'TC 01:00', 'TC 00:01'])
+        self.assertEqual(text('run', 2, 725), '건조 10:00')                    # 다른 PC의 시계가 빨라도 10분을 넘겨 적지 않음
+        for kind in ('alarm', 'wait'):
+            self.assertEqual([text(kind, step, 0) for step in (1, 2, 3)], ['1차건조', '2차TC', '2차건조'], kind)
+        self.assertEqual((text('alarm', 4, -3), text('done', 4, 0)), ('TC 완료', 'TC 완료'))
+        # 시안에 적은 순서 그대로
+        walk = [text('idle', 0, 0)]
+        for step in (1, 2, 3, 4):
+            walk += [text('run', step, 599), text('alarm', step, 0)]
+        self.assertEqual(walk, ['1차TC', 'TC 09:59', '1차건조', '건조 09:59', '2차TC', 'TC 09:59', '2차건조', '건조 09:59', 'TC 완료'])
+
+    def test_alarm_text_names_the_plate_the_step_and_what_comes_next(self):
+        started = datetime(2026, 12, 4, 14, 9, 48).astimezone().isoformat()
+        numbered = {'number': 4, 'tc': {'step': 2, 'at': started}}
+        self.assertEqual(self.m.tc_alarm_text(numbered, 2), ('4번 판 · 1차건조 10분 끝', '14:09에 시작 · 다음은 2차TC'))
+        self.assertEqual(self.m.tc_alarm_text(dict(numbered, tc={'step': 1, 'at': started}), 1)[1], '14:09에 시작 · 다음은 1차건조')
+        self.assertEqual(self.m.tc_alarm_text(dict(numbered, tc={'step': 4, 'at': started}), 4),
+                         ('4번 판 · 2차건조 10분 끝', '14:09에 시작 · TC 버튼을 누르면 끝'))
+        self.assertEqual(self.m.tc_alarm_text({'number': 30, 'type': 'cnt', 'tc': {'step': 3, 'at': started}}, 3)[0], 'CNT30 · 2차TC 10분 끝')
+        self.assertEqual(self.m.tc_alarm_text({'number': 4, 'tc': {'step': 3, 'at': '?'}}, 3), ('4번 판 · 2차TC 10분 끝', '다음은 2차건조'))
+
+    def day(self, *plates):
+        return {'format': 2, 'id': 'store', 'tools': [''] * 9, 'notes': [], 'days': {'2026-12-04': {'manual_plates': True, 'plates': list(plates)}}}
+
+    def send(self, data, **op):
+        self.m.apply_op(data, dict(op, kind='tc', day='2026-12-04'))
+
+    def test_saving_starts_and_ends_steps_only_from_the_value_the_presser_saw(self):
+        target, other = plate(1, put=ago(900)), plate(2, put=ago(300))
+        data = self.day(target, other); untouched = copy.deepcopy(other)
+        with patch.object(self.m, 'now', return_value='T1'):
+            self.send(data, plate=target['id'], old=None, step=1)
+        self.assertEqual(target['tc'], {'step': 1, 'at': 'T1'})
+        with patch.object(self.m, 'now', return_value='T2'):
+            self.send(data, plate=target['id'], old={'step': 1, 'at': 'T1'}, end=True)               # 가는 중에 한 번 더: 끝
+        self.assertEqual(target['tc'], {'step': 1, 'at': 'T1', 'end': 'T2'})
+        with patch.object(self.m, 'now', return_value='T3'):
+            self.send(data, plate=target['id'], old={'step': 1, 'at': 'T1', 'end': 'T2'}, step=2)    # 다음 과정 시작
+        self.assertEqual(target['tc'], {'step': 2, 'at': 'T3'})
+        with self.assertRaises(self.m.ConflictError):                                                # 다른 PC가 먼저 누름
+            self.send(data, plate=target['id'], old={'step': 1, 'at': 'T1', 'end': 'T2'}, step=2)
+        with self.assertRaises(self.m.ConflictError):
+            self.send(data, plate=target['id'], old=None, step=1)
+        self.assertEqual(target['tc'], {'step': 2, 'at': 'T3'})
+        self.assertEqual((other, target['put'], target['cells'], target.get('washed')),
+                         (untouched, target['put'], ['업체1', '', ''], None))                         # 다른 판·다른 칸은 그대로
+        with self.assertRaises(RuntimeError):                                                        # 다른 PC에서 지운 판
+            self.send(data, plate='없는 판', old=None, step=1)
+        op = {'kind': 'tc', 'day': '2026-12-04', 'plate': target['id'], 'old': None, 'step': 1}
+        self.assertEqual(self.m.describe_operation(op, data), '2026-12-04 1번 · TC 과정 변경')
+        self.assertEqual(self.m.operation_scope(op), 'daily')
+
+    def test_ctrl_z_takes_a_wrong_press_back(self):
+        target = plate(3, put=ago(100))
+        data = self.day(target)
+        for old, op in ((None, {'step': 1}), ({'step': 1, 'at': 'T1'}, {'end': True})):
+            before = copy.deepcopy(data)
+            with patch.object(self.m, 'now', return_value='T1' if old is None else 'T2'):
+                self.send(data, plate=target['id'], old=old, **op)
+            record = self.m.undo_record(before, data, {'kind': 'tc', 'day': '2026-12-04'})
+            self.assertEqual([(patch_['target'], patch_['field']) for patch_ in record['patches']], [('field', 'tc')])
+            undone = copy.deepcopy(data)
+            self.m.apply_op(undone, record)
+            self.assertEqual(self.m.tc_stage(undone['days']['2026-12-04']['plates'][0], self.moment)[0],
+                             'idle' if old is None else self.m.tc_stage({'tc': old}, self.moment)[0])
+            self.assertEqual(undone['days']['2026-12-04']['plates'][0].get('tc'), old)
+
+    def test_other_work_on_the_plate_keeps_the_tc_value(self):
+        # 이 칸을 모르는 예전 버전도 판을 통째로 읽고 쓰므로, 투입·포장완료·칸 편집·순서 바꾸기를 거쳐도 남아 있어야 한다.
+        tc = {'step': 3, 'at': ago(120)}
+        target, other = plate(1, put='P', tc=dict(tc)), plate(2)
+        data = self.day(target, other); day = '2026-12-04'
+        self.m.apply_op(data, {'kind': 'cells', 'day': day, 'plate': target['id'], 'changes': [[1, '', '새 업체']]})
+        self.m.apply_op(data, {'kind': 'washed', 'day': day, 'plate': target['id'], 'old': None, 'value': True})
+        self.m.apply_op(data, {'kind': 'washed', 'day': day, 'plate': target['id'], 'old': target['washed'], 'value': False})
+        self.m.apply_op(data, {'kind': 'put', 'day': day, 'plate': target['id'], 'old': 'P', 'value': False})
+        self.m.apply_op(data, {'kind': 'row', 'day': day, 'plate': target['id']})
+        self.m.apply_op(data, {'kind': 'reorder', 'day': day, 'old': [target['id'], other['id']], 'order': [other['id'], target['id']]})
+        self.assertEqual(target['tc'], tc)
+        self.m.apply_op(data, {'kind': 'delete', 'day': day, 'plate': target['id'], 'old': copy.deepcopy(target)})
+        record = data['days'][day]['deleted'][-1]
+        self.m.apply_op(data, {'kind': 'restore', 'day': day, 'record': record['id']})                 # 지웠다 살린 판도
+        self.assertEqual(next(p for p in data['days'][day]['plates'] if p['id'] == target['id'])['tc'], tc)
+
+    def test_store_writes_the_step_into_the_shared_day_file(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(self.m, 'HOME_TEST', True):
+            store = self.m.Store(folder)
+            data = store.connect('2026-12-04')
+            first = data['days']['2026-12-04']['plates'][0]
+            data, receipt = store.update({'kind': 'tc', 'day': '2026-12-04', 'plate': first['id'], 'old': None, 'step': 1}, receipt=True)
+            saved = json.loads(store.day_path('2026-12-04').read_text(encoding='utf-8'))['plates'][0]
+            self.assertEqual((saved['tc']['step'], set(saved['tc'])), (1, {'step', 'at'}))
+            self.assertEqual(self.m.tc_stage(saved)[0], 'run')
+            self.assertEqual(Store_read(store)['tc'], saved['tc'])                                     # 다른 PC가 읽는 값
+            with self.assertRaises(self.m.ConflictError):
+                store.update({'kind': 'tc', 'day': '2026-12-04', 'plate': first['id'], 'old': None, 'step': 1})
+            store.update(receipt)                                                                      # 되돌리기
+            self.assertIsNone(Store_read(store).get('tc'))
+
+
+def Store_read(store):
+    return store.read('2026-12-04')['days']['2026-12-04']['plates'][0]
+
+
+@unittest.skipUnless(os.environ.get('DISPLAY') or os.name == 'nt', 'requires Tk display')
+class ScreenTests(unittest.TestCase):
+    """실제 세척일보 창: 버튼 자리, 색, 누름, 시계, 알림."""
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(); self.addCleanup(self.tmp.cleanup)
+        self.stack = ExitStack(); self.addCleanup(self.stack.close)
+        self.stack.enter_context(patch.dict(os.environ, LOCALAPPDATA=self.tmp.name))
+        self.m = load('wash_log_tc_screen_{}'.format(uuid.uuid4().hex))
+        self.stack.enter_context(patch.object(self.m.App, 'connect', lambda app, folder: None))
+        self.sound = self.stack.enter_context(patch.object(self.m, 'tc_alarm_sound'))
+        self.apps = []; self.addCleanup(self.close_all)
+        self.sent = []
+
+    def close_all(self):
+        for app in self.apps:
+            app.closing = True; app.stop.set()
+            for timer in app.tk.call('after', 'info'):
+                app.after_cancel(timer)
+            app.destroy()
+
+    def launch(self, *plates, settings=None):
+        if settings is not None:
+            path = Path(self.tmp.name) / 'WashLog'; path.mkdir(parents=True, exist_ok=True)
+            (path / 'settings.json').write_text(json.dumps(settings), encoding='utf-8')
+        app = self.m.App(); self.apps.append(app)
+        app.tools_visible = False; app.toolframe.pack_forget()
+        app.data['days'][app.day] = {'manual_plates': True, 'plates': list(plates)}
+
+        def send(op):
+            op = dict(op); op.setdefault('day', app.day)
+            if op.get('plate') in app.cards:
+                op['plate'] = app.cards[op['plate']]['plate']['id']
+            self.sent.append(copy.deepcopy(op))
+            self.m.apply_op(app.data, op); app.render()
+            return True
+        app.send = send
+        app.render(); app.update()
+        return app
+
+    def card(self, app, value):
+        return app.cards[value['id']]
+
+    def look(self, app, value):
+        card = self.card(app, value)
+        tree = card['tree']
+        return {'card': card['frame'].cget('bg'), 'head': card['head'].cget('bg'), 'title': (card['title'].cget('bg'), card['title'].cget('fg')),
+                'rows': {str(tree.tag_configure(tag, 'background')) for tag in ('even', 'odd')}, 'button': card['tc'].options['text']}
+
+    def painted(self, app, value, color):
+        look = self.look(app, value)
+        return (look['card'], look['head'], look['title'][0], look['rows']) == (color, color, color, {color})
+
+    def press(self, app, value):
+        app.tc_pressed.clear()                      # 사람이 1초 넘게 띄워 누르는 것처럼
+        self.card(app, value)['tc'].invoke(); app.update()
+
+    def test_button_sits_left_of_the_put_button_and_keeps_one_width(self):
+        value = plate(12, put=ago(500), kind=None)
+        app = self.launch(value, plate(30, kind='cnt'))
+        for target in app.data['days'][app.day]['plates']:
+            card = self.card(app, target); head = card['head']
+            buttons = sorted((w for w in head.winfo_children() if isinstance(w, self.m.RoundedButton)), key=lambda w: w.winfo_x())
+            self.assertEqual([b.options['text'] for b in buttons][:1], ['1차TC'])
+            self.assertEqual([b.options['text'] for b in buttons][1:], ['취소' if target['put'] else '투입', '포장완료', '전체 복사', '⋯'])
+            self.assertIs(buttons[0], card['tc'])
+            edges = [card['title'].winfo_x() + card['title'].winfo_width()] + [edge for b in buttons for edge in (b.winfo_x(), b.winfo_x() + b.winfo_width())]
+            self.assertEqual(edges, sorted(edges))                                                   # 제목 | TC | 투입 | 포장완료 | 전체 복사 | ⋯, 겹치지 않음
+            self.assertLessEqual(edges[-1], head.winfo_width())
+            order = [str(w) for w in head.tk.splitlist(head.tk.call('winfo', 'children', head))]
+            self.assertEqual(order.index(str(card['tc'])) + 1, order.index(str(card['put'])))        # Tab으로 옮길 때도 투입 바로 앞
+            self.assertEqual(card['tc'].winfo_width(), app.tc_width)
+        widths = set()
+        target = app.data['days'][app.day]['plates'][0]
+        for tc in (None, {'step': 1, 'at': ago(10)}, {'step': 2, 'at': ago(599)}, {'step': 1, 'at': ago(700)}, {'step': 3, 'at': ago(5), 'end': ago(1)},
+                   {'step': 4, 'at': ago(50), 'end': ago(1)}):
+            target['tc'] = tc; app.render(); app.update()
+            widths.add((self.card(app, target)['tc'].winfo_width(), self.card(app, target)['put'].winfo_x()))
+        self.assertEqual(len(widths), 1)                                                             # 글자가 바뀌어도 옆 버튼이 밀리지 않음
+
+    def test_one_button_walks_the_four_steps(self):
+        value = plate(4, put=ago(900))
+        app = self.launch(value)
+        self.assertTrue(self.painted(app, value, YELLOW))
+        self.press(app, value)                                                                       # 1차TC 시작
+        self.assertEqual(self.sent[-1], {'kind': 'tc', 'plate': value['id'], 'old': None, 'step': 1, 'day': app.day})
+        self.assertIn(self.look(app, value)['button'], ('TC 10:00', 'TC 09:59'))
+        self.assertTrue(self.painted(app, value, SKY))
+        for step, name, color in ((1, '1차건조', SKY), (2, '2차TC', SKY), (3, '2차건조', PURPLE)):
+            value['tc'] = {'step': step, 'at': ago(605)}; app.render(); app.update()                 # 10분이 지남
+            self.assertEqual(self.look(app, value)['button'], name)                                  # 다음에 시작할 과정
+            self.press(app, value)
+            self.assertEqual({k: self.sent[-1].get(k) for k in ('kind', 'step', 'end')}, {'kind': 'tc', 'step': step + 1, 'end': None})
+            self.assertEqual(self.sent[-1]['old']['step'], step)
+            self.assertEqual((value['tc']['step'], 'end' in value['tc']), (step + 1, False))
+            self.assertIn(self.look(app, value)['button'], [('TC ' if step == 2 else '건조 ') + clock for clock in ('10:00', '09:59')])
+            self.assertTrue(self.painted(app, value, PURPLE if step >= 2 else SKY))                  # 1차는 하늘, 2차는 보라
+        value['tc'] = {'step': 4, 'at': ago(605)}; app.render(); app.update()
+        self.assertEqual(self.look(app, value)['button'], 'TC 완료')
+        self.press(app, value)                                                                       # 2차건조 알람 뒤: 끝
+        self.assertEqual((self.sent[-1].get('end'), 'step' in self.sent[-1]), (True, False))
+        self.assertEqual(self.m.tc_stage(value)[0], 'done')
+        self.assertEqual(self.look(app, value)['button'], 'TC 완료')
+        self.assertTrue(self.painted(app, value, PURPLE))                                            # 포장완료 전까지 보라 그대로
+        count = len(self.sent)
+        self.press(app, value); self.press(app, value)
+        self.assertEqual(len(self.sent), count)                                                      # 다 끝난 판은 눌러도 바뀌지 않음
+
+    def test_pressing_again_while_the_time_runs_ends_that_step_instead_of_cancelling(self):
+        value = plate(7, put=ago(900), tc={'step': 1, 'at': ago(200)})
+        app = self.launch(value)
+        with patch.object(self.m.messagebox, 'askyesno') as ask, patch.object(self.m.messagebox, 'showinfo') as info:
+            self.press(app, value)
+            self.assertEqual((ask.call_count, info.call_count), (0, 0))                              # 묻지 않음
+        self.assertEqual({k: self.sent[-1].get(k) for k in ('kind', 'end', 'step')}, {'kind': 'tc', 'end': True, 'step': None})
+        self.assertEqual((value['tc']['step'], self.m.tc_stage(value)[0]), (1, 'wait'))              # 1차TC가 끝남(없던 일이 되지 않음)
+        self.assertEqual(self.look(app, value)['button'], '1차건조')
+        app.tc_flash = True; app.tick_tc(); app.update()
+        self.assertTrue(self.painted(app, value, SKY))                                               # 직접 끝낸 것은 알람이 없음
+        self.assertEqual((self.sound.call_count, app.tc_toast), (0, None))
+        self.press(app, value)                                                                       # 다음 과정 시작
+        self.assertEqual((value['tc']['step'], self.m.tc_stage(value)[0]), (2, 'run'))
+        value['tc'] = {'step': 4, 'at': ago(30)}; app.render()
+        self.press(app, value)                                                                       # 2차건조를 가는 중에 끝내면 바로 TC 완료
+        self.assertEqual((self.m.tc_stage(value)[0], self.look(app, value)['button']), ('done', 'TC 완료'))
+
+    def test_double_click_does_not_end_the_step_it_just_started(self):
+        value = plate(2)
+        app = self.launch(value)
+        button = self.card(app, value)['tc']
+        with patch.object(self.m.time, 'monotonic', return_value=1000.0):
+            button.invoke(); button.invoke()                                                         # 한 번 누른 것이 두 번으로 들어감
+        self.assertEqual(len(self.sent), 1)
+        self.assertEqual(self.m.tc_stage(value)[0], 'run')
+        with patch.object(self.m.time, 'monotonic', return_value=1000.9):
+            button.invoke()
+        self.assertEqual(len(self.sent), 1)
+        with patch.object(self.m.time, 'monotonic', return_value=1001.1):                            # 1초 뒤의 누름은 받음
+            button.invoke()
+        self.assertEqual((len(self.sent), self.m.tc_stage(value)[0]), (2, 'wait'))
+        app.tc_pressed.clear()
+        app.pending_updates['job'] = {'kind': 'tc', 'plate': value['id']}                            # 앞의 누름이 아직 저장 중
+        button.invoke()
+        self.assertEqual(len(self.sent), 2)
+        app.pending_updates.clear()
+        app.send = lambda op: False                                                                  # 연결이 끊겨 보내지 못한 누름은 세지 않음
+        button.invoke()
+        self.assertEqual(app.tc_pressed, {})
+
+    def test_finished_ten_minutes_blink_red_until_pressed_and_alert_once(self):
+        running, ending, stale, packed = (plate(1, put=ago(900), tc={'step': 1, 'at': ago(100)}),
+                                          plate(4, put=ago(900), tc={'step': 2, 'at': ago(601)}),
+                                          plate(5, put=ago(9000), tc={'step': 3, 'at': ago(600 + 61)}),
+                                          plate(6, put=ago(9000), washed=ago(5), tc={'step': 4, 'at': ago(602)}))
+        app = self.launch(running, ending, stale, packed)
+        started = datetime.fromisoformat(ending['tc']['at']).strftime('%H:%M')
+        with patch.object(app, 'show_tc_alarm', wraps=app.show_tc_alarm) as show:
+            app.tc_flash = False; app.tick_tc(); app.update()                                        # 깜빡임 켜짐
+            self.assertEqual([call.args[0] for call in show.call_args_list],
+                             [[('4번 판 · 1차건조 10분 끝', started + '에 시작 · 다음은 2차TC')]])     # 방금 끝난 판만 알림창
+            self.assertEqual(self.sound.call_count, 1)                                               # 소리 한 번
+            self.assertTrue(self.painted(app, ending, RED) and self.painted(app, stale, RED))        # 오래된 것도 깜빡이기는 함
+            self.assertEqual(self.look(app, ending)['title'], (RED, '#ffffff'))
+            self.assertTrue(self.painted(app, running, SKY) and self.painted(app, packed, GREEN))    # 포장완료된 판은 초록 그대로
+            app.tick_tc(); app.update()                                                              # 깜빡임 꺼짐
+            self.assertTrue(self.painted(app, ending, SKY) and self.painted(app, stale, PURPLE))
+            for _ in range(6):
+                app.tick_tc()
+            self.assertEqual((show.call_count, self.sound.call_count), (1, 1))                       # 같은 알람을 되풀이하지 않음
+            toast = app.tc_toast
+            self.assertTrue(toast.winfo_exists() and toast.winfo_viewable())
+            self.assertEqual(toast.cget('bg'), RED)
+            words = [w.cget('text') for w in toast.winfo_children()[0].winfo_children() if isinstance(w, tk.Label)]
+            self.assertEqual(words, ['4번 판 · 1차건조 10분 끝', started + '에 시작 · 다음은 2차TC'])
+            right, bottom = app.winfo_screenwidth(), app.winfo_screenheight()
+            self.assertEqual(toast.winfo_x() + toast.winfo_width(), right - 12)                      # 화면 오른쪽 아래
+            self.assertEqual(toast.winfo_y() + toast.winfo_height(), bottom - 12 - self.m.TC_TOAST_RAISE)
+            self.press(app, ending)                                                                  # 버튼을 누르면 다음 과정, 알람 멈춤
+            self.assertEqual((ending['tc']['step'], self.m.tc_stage(ending)[0]), (3, 'run'))
+            app.tc_flash = False; app.tick_tc(); app.update()
+            self.assertTrue(self.painted(app, ending, PURPLE))
+            ending['tc'] = {'step': 3, 'at': ago(600)}; app.render()                                 # 그 다음 과정이 끝나면 다시 알림
+            app.tick_tc()
+            self.assertEqual((show.call_count, self.sound.call_count), (2, 2))
+            self.assertEqual(show.call_args.args[0][0][0], '4번 판 · 2차TC 10분 끝')
+            self.assertFalse(toast.winfo_exists())                                                   # 앞의 알림창은 새 것으로 바뀜
+            app.dismiss_tc_alarm(); app.update()
+            self.assertIsNone(app.tc_toast)
+
+    def test_alert_window_closes_by_itself_or_on_click_and_failure_keeps_the_blink(self):
+        value = plate(9, tc={'step': 1, 'at': ago(600)})
+        app = self.launch(value)
+        app.tick_tc(); app.update()
+        toast = app.tc_toast
+        self.assertEqual(app.tk.call('after', 'info', app.tc_toast_timer)[1], 'timer')
+        self.assertEqual(self.m.TC_TOAST_MS, 10000)
+        label = next(w for w in toast.winfo_children()[0].winfo_children() if isinstance(w, tk.Label))
+        label.event_generate('<Button-1>', x=3, y=3); app.update()
+        self.assertEqual((toast.winfo_exists(), app.tc_toast, app.tc_toast_timer), (0, None, None))
+        with patch.object(self.m, 'show_toast_noactivate', side_effect=OSError('모니터 확인 실패')):
+            app.show_tc_alarm([('9번 판 · 1차TC 10분 끝', '다음은 1차건조')])
+        self.assertIsNone(app.tc_toast)                                                              # 알림창을 못 띄워도
+        app.tc_flash = False; app.tick_tc(); app.update()
+        self.assertTrue(self.painted(app, value, RED))                                               # 판은 계속 깜빡임
+        self.assertEqual(self.sound.call_count, 2)                                                   # 소리도 남
+
+    def test_clock_repaints_only_what_changed(self):
+        idle, waiting, running = plate(1, put=ago(60)), plate(2, tc={'step': 2, 'at': ago(900), 'end': ago(5)}), plate(3, tc={'step': 3, 'at': ago(100)})
+        app = self.launch(idle, waiting, running)
+        moment = datetime.now().astimezone()
+        paints = {}
+        for value in (idle, waiting, running):
+            button = self.card(app, value)['tc']
+            original = button.configure
+            def record(*args, key=value['number'], original=original, **kwargs):
+                paints[key] = paints.get(key, 0) + 1
+                return original(*args, **kwargs)
+            button.configure = record
+        for value in (idle, waiting, running):
+            app.paint_tc(self.card(app, value), value, moment, changed_only=True)
+        self.assertEqual(paints, {})                                                                 # 같은 초에는 다시 칠하지 않음
+        app.paint_tc(self.card(app, running), running, moment + timedelta(seconds=1), changed_only=True)
+        self.assertEqual(paints, {3: 1})                                                             # 1초가 지난 판만
+        app.tick_tc(); app.tick_tc()
+        self.assertEqual({key for key in paints}, {3})                                               # 시계는 가는 중인 판만 건드림
+        self.assertEqual(app.tk.call('after', 'info').__len__() > 0, True)
+
+    def test_put_and_packed_buttons_work_as_before_and_packed_plates_refuse_tc(self):
+        value = plate(8)
+        app = self.launch(value)
+        card = self.card(app, value)
+        card['put'].invoke(); app.update()
+        self.assertEqual(self.sent[-1], {'kind': 'put', 'plate': value['id'], 'old': '', 'value': True, 'day': app.day})
+        self.assertTrue(self.painted(app, value, YELLOW))
+        self.press(app, value)
+        self.assertTrue(self.painted(app, value, SKY))
+        self.assertTrue(card['title'].cget('text').startswith('8번 · '))                             # 제목(투입 시각)은 그대로
+        card['washed'].invoke(); app.update()
+        self.assertEqual({k: self.sent[-1][k] for k in ('kind', 'old', 'value')}, {'kind': 'washed', 'old': None, 'value': True})
+        self.assertTrue(self.painted(app, value, GREEN))                                             # 포장완료는 초록이 먼저
+        self.assertEqual((card['put'].options['text'], card['washed'].options['text']), ('취소', '완료취소'))
+        count = len(self.sent)
+        with patch.object(self.m.messagebox, 'showinfo') as info:
+            self.press(app, value)
+        self.assertEqual((len(self.sent), info.call_args.args), (count, ('포장완료된 판', '완료취소 후 TC를 눌러주세요.')))
+        with patch.object(self.m.messagebox, 'askyesno', return_value=True):
+            card['washed'].invoke(); app.update()                                                    # 완료취소하면 TC 색으로 돌아옴
+        self.assertTrue(self.painted(app, value, SKY))
+        with patch.object(self.m.messagebox, 'askyesno', return_value=True):
+            card['put'].invoke(); app.update()                                                       # 투입을 취소해도 TC 과정은 남음
+        self.assertEqual((value['put'], self.m.tc_stage(value)[0]), ('', 'run'))
+        self.assertTrue(self.painted(app, value, SKY))
+
+    def test_popup_card_shows_the_same_button_and_alarms_only_once(self):
+        value = plate(4, put=ago(900), tc={'step': 1, 'at': ago(600)})
+        app = self.launch(value)
+        app.open_plate_popup(value['id']); app.update()
+        popup = app.cards['popup:' + value['id']]
+        self.assertEqual(popup['tc'].options['text'], '1차건조')
+        with patch.object(app, 'show_tc_alarm') as show:
+            app.tc_flash = False; app.tick_tc(); app.update()
+            self.assertEqual(show.call_count, 1)                                                     # 팝업을 열어 둬도 알림은 한 번
+        self.assertEqual((popup['frame'].cget('bg'), self.card(app, value)['frame'].cget('bg')), (RED, RED))
+        app.tc_pressed.clear(); popup['tc'].invoke(); app.update()                                   # 팝업에서 눌러도 같은 판
+        self.assertEqual((self.sent[-1]['plate'], self.sent[-1]['step']), (value['id'], 2))
+        self.assertEqual((popup['tc'].options['text'][:2], self.card(app, value)['tc'].options['text'][:2]), ('건조', '건조'))
+        app.destroy_popup(value['id']); app.tick_tc()
+
+    def test_window_is_widened_by_the_button_once_per_pc(self):
+        app = self.launch(plate(1))
+        self.assertEqual((app.winfo_width(), app.cfg.get('tc_width')), (320, None))                  # 켠 직후: 예전 폭
+        with patch.object(self.m, 'monitor_work_area', return_value=(0, 0, 3000, 1000)):
+            app.widen_for_tc(); app.update()
+        extra = app.tc_width + 2
+        self.assertEqual((app.winfo_width(), app.winfo_height(), app.cfg['tc_width']), (320 + extra, 940, extra))
+        saved = json.loads((Path(self.tmp.name) / 'WashLog' / 'settings.json').read_text(encoding='utf-8'))
+        self.assertEqual(saved['tc_width'], extra)                                                   # 이 PC에 적어 둠
+        app.geometry('300x940'); app.update()
+        app.widen_for_tc(); app.update()
+        self.assertEqual(app.winfo_width(), 300)                                                     # 그 뒤로는 사용자가 맞춘 폭 그대로
+        again = self.launch(plate(1), settings=saved)
+        again.widen_for_tc(); again.update()
+        self.assertEqual(again.winfo_width(), 320)                                                   # 다시 켜도 또 넓히지 않음
+
+    def test_widening_waits_for_the_remembered_size_and_stays_on_the_monitor(self):
+        app = self.launch(plate(1))
+        app._window_state.ready = False
+        app.widen_for_tc(); app.update()
+        self.assertEqual((app.winfo_width(), app.cfg.get('tc_width')), (320, None))                  # 기억해 둔 크기를 되살리기 전에는 기다림
+        app._window_state.ready = True
+        app.geometry('400x700+1500+40'); app.update()                                                # 되살린 크기(사용자가 맞춰 둔 것)
+        roomy = self.launch(plate(3), settings={})
+        roomy.geometry('400x700+300+40'); roomy.update()
+        with patch.object(self.m, 'monitor_work_area', return_value=(0, 0, 1920, 1040)):             # 오른쪽에 자리가 있으면 오른쪽으로
+            roomy.widen_for_tc(); roomy.update()
+        self.assertEqual((roomy.winfo_x(), roomy.winfo_width()), (300, 400 + roomy.tc_width + 2))
+        extra = app.tc_width + 2
+        with patch.object(self.m, 'monitor_work_area', return_value=(0, 0, 1920, 1040)):             # 모니터 오른쪽 끝에 붙여 둔 창
+            app.widen_for_tc(); app.update()
+        self.assertEqual((app.winfo_width(), app.winfo_height(), app.winfo_y()), (400 + extra, 700, 40))
+        self.assertEqual((app.winfo_x(), app.winfo_x() + app.winfo_width()), (1500 - extra, 1900))   # 오른쪽 끝은 그대로, 왼쪽으로 넓어짐
+        other = self.launch(plate(2), settings={})                                                   # 아직 넓힌 적이 없는 다른 PC
+        other.geometry('320x940+100+50'); other.update()
+        with patch.object(self.m, 'monitor_work_area', side_effect=OSError('모니터 확인 실패')):
+            other.widen_for_tc(); other.update()
+        self.assertEqual((other.winfo_x(), other.winfo_width()), (100, 320 + extra))                 # 모니터를 못 읽어도 넓히기는 함
+
+
+if __name__ == '__main__':
+    unittest.main()
