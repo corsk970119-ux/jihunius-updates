@@ -39,7 +39,10 @@ def now():
 # 10분이 끝나면 그 판이 빨강으로 깜빡이며 알림이 뜹니다. 판에 적힌 시작 시각으로 PC마다 따로 세므로
 # 세척일보를 켠 모든 PC에서 알림이 뜹니다("알람은 그냥 다뜨게해줘 어짜피 공유되는거니까").
 # 버튼: 알람이 뜬 뒤에 누르면 다음 과정 시작, 10분이 가는 중에 한 번 더 누르면 그 과정이 끝납니다(취소가 아님 —
-# "취소 말고 한번 더 누르면 그과정이 끝나는걸로"). 잘못 눌렀으면 Ctrl+Z(되돌리기)로 되돌립니다.
+# "취소 말고 한번 더 누르면 그과정이 끝나는걸로"). 2차건조까지 다 끝난 뒤에 한 번 더 누르면 TC 기록을 지웁니다
+# ("TC도 마지막에 다한다음에 한번 더 누르면 취소되게" — 투입·포장완료의 취소처럼 한 번 묻습니다). Ctrl+Z로도 되돌립니다.
+# 판 색은 일의 순서(TC세척 → 투입 → 포장완료)에서 뒤쪽 것이 먼저입니다: 포장완료 초록 > 투입 노랑 > TC 하늘·보라
+# ("TC세척 -> 투입 -> 포장완료 이 순서라 뒤에 순서면 그 순서 불이 들어와야함"). 10분 알람(빨강 깜빡임)은 투입한 판에도 뜹니다.
 # 판에는 'tc': {'step': 1~4, 'at': 시작 시각, 'end': 끝낸 시각(있을 때만)} 한 칸만 더 적습니다.
 # 이 칸을 모르는 예전 버전은 판을 통째로 읽고 쓰므로 지우지 않고 그대로 둡니다.
 TC_STEPS = ('1차TC', '1차건조', '2차TC', '2차건조')
@@ -76,7 +79,9 @@ def tc_button_text(kind, step, left):
     if kind == 'run':
         seconds = min(TC_SECONDS, int(left) + (1 if left > int(left) else 0))
         return ('TC ' if step in (1, 3) else '건조 ') + '{:02d}:{:02d}'.format(seconds // 60, seconds % 60)
-    return TC_STEPS[step] if kind in ('alarm', 'wait') and step < 4 else 'TC 완료'
+    if kind == 'done':
+        return 'TC 취소'                     # 다 끝난 판: 한 번 더 누르면 TC 기록을 지움(투입의 '취소'와 같은 자리)
+    return TC_STEPS[step] if step < 4 else 'TC 완료'
 
 def tc_alarm_text(plate, step):
     """알림창에 쓰는 두 줄: ('4번 판 · 1차건조 10분 끝', '14:09에 시작 · 다음은 2차TC')"""
@@ -650,9 +655,11 @@ def apply_op(data, op):
         expect(plate.get('washed'), op['old'])
         plate['washed'] = now() if op['value'] else None
     elif kind == 'tc':
-        # 눌렀을 때 화면에 보이던 값(old)에서만 바뀝니다. end: 지금 과정을 끝냄 · step: 그 과정을 시작함.
+        # 눌렀을 때 화면에 보이던 값(old)에서만 바뀝니다. clear: TC 기록을 지움 · end: 지금 과정을 끝냄 · step: 그 과정을 시작함.
         expect(plate.get('tc'), op['old'])
-        plate['tc'] = dict(plate['tc'], end=now()) if op.get('end') else {'step': int(op['step']), 'at': now()}
+        if op.get('clear'): plate.pop('tc', None)
+        elif op.get('end'): plate['tc'] = dict(plate['tc'], end=now())
+        else: plate['tc'] = {'step': int(op['step']), 'at': now()}
     elif kind == 'delete':
         expect(plate,op['old'])
         remember_deleted(day,plate,'delete',plate=copy.deepcopy(plate),position=day['plates'].index(plate))
@@ -1838,7 +1845,7 @@ class App(tk.Tk):
         self.tc_alerted=set();self.tc_toast=None;self.tc_toast_timer=None;self.tc_flash=False;self.tc_pressed={}
         font=tkfont.Font(font=('맑은 고딕',8))
         # 글자가 바뀌어도 버튼 폭이 흔들리지 않게 가장 긴 글자("건조 00:00")에 맞춰 둡니다.
-        self.tc_width=max(font.measure(text) for text in TC_STEPS+('TC 완료','TC 00:00','건조 00:00'))+2*3+4
+        self.tc_width=max(font.measure(text) for text in TC_STEPS+('TC 완료','TC 취소','TC 00:00','건조 00:00'))+2*3+4
         self.after(500,self.tick_tc)
         self.after(400,self.widen_for_tc)
     def add_tc_button(self,pid):
@@ -1854,19 +1861,23 @@ class App(tk.Tk):
         tk.Misc.lower(button,card['put'])     # Tab으로 옮겨 갈 때도 투입 앞
         card['tc']=button;card['tc_look']=None
     def paint_tc(self,card,p,moment=None,changed_only=False):
-        """판 하나의 TC 모습: 버튼 글자와, 과정 중이면 판 색(1차 하늘 · 2차 보라, 10분이 끝났으면 빨강 깜빡임).
+        """판 하나의 TC 모습: 버튼 글자와 판 색.
 
-        포장완료된 판은 초록 그대로 두고 알람도 내지 않습니다. paint_card 가 바탕(노랑·초록)을 칠한 뒤에 부르고,
-        시계(tick_tc)는 changed_only 로 불러 달라진 판만 다시 칠합니다."""
+        색은 일의 순서에서 뒤쪽 것이 먼저입니다 — 포장완료(초록) > 투입(노랑) > TC(1차 하늘 · 2차 보라). 그래서 TC 색은
+        아직 투입하지 않은 판에만 칠합니다. 10분이 끝난 판은 버튼을 누를 때까지 빨강으로 깜빡입니다(투입한 판도. 포장완료된
+        판은 초록 그대로 두고 알람도 내지 않습니다). paint_card 가 바탕(노랑·초록)을 칠한 뒤에 부르고, 시계(tick_tc)는
+        changed_only 로 불러 달라진 판만 다시 칠합니다."""
         button=card.get('tc')
         if button is None:return
         kind,step,left=tc_stage(p,moment)
         tone=0 if step<=2 else 1
         text=tc_button_text(kind,step,left)
-        face=BUTTON if kind=='idle' else (TC_BUTTONS[tone] if kind in ('run','done') else ACCENT)
+        face=BUTTON if kind in ('idle','done') else (TC_BUTTONS[tone] if kind=='run' else ACCENT)
         colors=None
-        if kind!='idle' and not p.get('washed'):
-            colors=(TC_ALARM,TC_ALARM_TEXT) if kind=='alarm' and self.tc_flash else (TC_COLORS[tone],TC_TEXT)
+        if not p.get('washed'):
+            rest=(YELLOW,YTEXT) if p.get('put') else (TC_COLORS[tone],TC_TEXT)
+            if kind=='alarm':colors=(TC_ALARM,TC_ALARM_TEXT) if self.tc_flash else rest
+            elif kind!='idle' and not p.get('put'):colors=rest
         look=(text,face,colors)
         if changed_only and look==card.get('tc_look'):return
         card['tc_look']=look
@@ -1875,15 +1886,14 @@ class App(tk.Tk):
             card['frame'].configure(bg=bg);card['head'].configure(bg=bg);card['host'].configure(bg=bg)
             card['title'].configure(bg=bg,fg=fg)
             for tag in ('even','odd'):card['tree'].tag_configure(tag,background=bg,foreground=fg)
-        button.configure(text=text,bg=face,activebackground='#2c3d59' if kind=='idle' else face)
+        button.configure(text=text,bg=face,activebackground='#2c3d59' if face==BUTTON else face)
         tk.Canvas.configure(button,width=self.tc_width)
-        if colors:
+        if colors or not changed_only:
             for widget in card['head'].winfo_children():
-                if isinstance(widget,RoundedButton):widget.draw()     # 버튼 모서리 바탕도 판 색으로
+                if isinstance(widget,RoundedButton):widget.draw()     # 버튼 모서리 바탕도 지금 판 색으로(보라 → 노랑으로 바뀐 뒤에도)
     def press_tc(self,pid):
         p=self.cards[pid]['plate']
         kind,step,left=tc_stage(p)
-        if kind=='done':return
         if p.get('washed'):
             messagebox.showinfo('포장완료된 판','완료취소 후 TC를 눌러주세요.');return
         # 한 번 누른 것이 두 번으로 들어가(더블클릭) 방금 시작한 과정이 바로 끝나지 않게 1초 안의 다시 누름은 넘깁니다.
@@ -1891,7 +1901,10 @@ class App(tk.Tk):
         if pressed-self.tc_pressed.get(p['id'],0)<1:return
         if any(op.get('kind')=='tc' and op.get('plate')==p['id'] for op in self.pending_updates.values()):return
         op={'kind':'tc','plate':pid,'old':copy.deepcopy(p.get('tc'))}
-        if kind=='run' or (kind=='alarm' and step==4):op['end']=True      # 가는 중에 한 번 더 · 2차건조 알람 뒤: 끝
+        if kind=='done':                                                 # 다 끝난 뒤 한 번 더: TC 기록을 지움
+            if not messagebox.askyesno('TC 취소',f"{plate_title(p)} 판의 TC 기록을 지울까요?"):return
+            op['clear']=True
+        elif kind=='run' or (kind=='alarm' and step==4):op['end']=True    # 가는 중에 한 번 더 · 2차건조 알람 뒤: 끝
         else:op['step']=1 if kind=='idle' else step+1                    # 시작 · 알람 뒤 · 끝낸 뒤: 다음 과정 시작
         if self.send(op):self.tc_pressed[p['id']]=pressed
     def tick_tc(self):
