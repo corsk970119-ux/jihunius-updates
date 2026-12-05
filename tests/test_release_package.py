@@ -76,8 +76,9 @@ def approved_stl_period_hint(text):
 # - 기존 정의에 더한 것: App.__init__ 의 self.start_tc(), make_card 의 self.add_tc_button(pid), paint_card 의
 #   self.paint_tc(card,p), apply_op 의 `elif kind == 'tc'` 갈래, describe_operation 의 이름표 한 칸('tc').
 # 투입·포장완료·칸 편집·저장·되돌리기 등 기존 동작은 그대로 기준본에 고정돼 있다. 새 동작은 tests/test_wash_tc.py가 확인한다.
-WASH_TC_FUNCTIONS={'tc_stage','tc_button_text','tc_alarm_text','monitor_work_area','show_toast_noactivate','tc_alarm_sound'}
-WASH_TC_METHODS={'start_tc','add_tc_button','paint_tc','press_tc','tick_tc','show_tc_alarm','dismiss_tc_alarm','widen_for_tc'}
+WASH_TC_FUNCTIONS={'tc_stage','tc_button_text','tc_alarm_text','monitor_work_area','show_toast_noactivate','tc_alarm_sound','this_pc'}
+WASH_TC_METHODS={'start_tc','add_tc_button','paint_tc','press_tc','tick_tc','show_tc_alarm','dismiss_tc_alarm','widen_for_tc',
+                 'check_tc_next','show_tc_next','close_tc_next'}   # 뒤의 셋: 1차TC 2시간 뒤 '판 추가 투입' 팝업(2026-12-04 요청)
 WASH_TC_HOOKS={'start_tc','add_tc_button','paint_tc'}
 
 def approved_reader_limits(text):

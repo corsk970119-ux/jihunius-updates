@@ -53,6 +53,21 @@ TC_ALARM, TC_ALARM_TEXT = '#c62f2f', '#ffffff'
 TC_FRESH_SECONDS = 60    # 끝난 지 이보다 오래된 것은 깜빡이기만 하고 알림창·소리는 내지 않음(프로그램을 늦게 켰을 때)
 TC_TOAST_MS = 10000      # 알림창이 떠 있는 시간. 판의 깜빡임은 버튼을 누를 때까지 계속됩니다.
 TC_TOAST_RAISE = 100     # 메인 창의 머신 알림(같은 구석)과 겹치지 않게 그만큼 위에 띄움
+# 판 추가 투입 알람(사용자 요청 2026-12-04: "1차TC 시간에서 2시간 딱 지나면 판 추가로 넣으라고 팝업 알람"):
+# 1차TC를 누르고 2시간이 지나면 그 1차TC를 누른 PC의 화면 가운데에 "판 투입 2시간 경과 · 판 추가 투입 요망" 팝업이 뜹니다.
+# 다음 판을 넣을 때를 알리는 것이라 그 판의 투입·포장완료와는 상관없고, 판 색·깜빡임·10분 알람은 건드리지 않습니다
+# ("깜빡임이런건 하나도 건드리지말고"). 판에는 'tc_first': {'at': 1차TC를 누른 시각, 'pc': 누른 PC 이름}을 따로 적습니다
+# ('tc'는 과정이 넘어갈 때마다 시작 시각이 바뀌므로). TC를 취소하면 같이 지웁니다.
+TC_NEXT_SECONDS = 7200
+TC_NEXT_GRACE = 600      # 2시간이 됐을 때 세척일보가 꺼져 있었으면, 10분 안에 켠 경우까지만 띄움
+
+def this_pc():
+    """이 PC의 이름. 1차TC를 누른 PC에만 2시간 알람을 띄우려고 판에 함께 적습니다."""
+    try:
+        import socket
+        return socket.gethostname() or ''
+    except Exception:
+        return ''
 
 def tc_stage(plate, moment=None):
     """판의 TC 상태 (kind, step, left).
@@ -657,9 +672,12 @@ def apply_op(data, op):
     elif kind == 'tc':
         # 눌렀을 때 화면에 보이던 값(old)에서만 바뀝니다. clear: TC 기록을 지움 · end: 지금 과정을 끝냄 · step: 그 과정을 시작함.
         expect(plate.get('tc'), op['old'])
-        if op.get('clear'): plate.pop('tc', None)
+        if op.get('clear'): plate.pop('tc', None); plate.pop('tc_first', None)
         elif op.get('end'): plate['tc'] = dict(plate['tc'], end=now())
-        else: plate['tc'] = {'step': int(op['step']), 'at': now()}
+        else:
+            plate['tc'] = {'step': int(op['step']), 'at': now()}
+            if plate['tc']['step'] == 1:     # 1차TC를 누른 시각과 PC: 2시간 뒤 '판 추가 투입' 알람의 기준
+                plate['tc_first'] = {'at': plate['tc']['at'], 'pc': str(op.get('pc') or '')}
     elif kind == 'delete':
         expect(plate,op['old'])
         remember_deleted(day,plate,'delete',plate=copy.deepcopy(plate),position=day['plates'].index(plate))
@@ -1843,6 +1861,7 @@ class App(tk.Tk):
     def start_tc(self):
         """TC에 쓰는 값들을 마련하고 반 초마다 도는 시계(tick_tc)를 겁니다. 화면을 만들기 전에 부릅니다."""
         self.tc_alerted=set();self.tc_toast=None;self.tc_toast_timer=None;self.tc_flash=False;self.tc_pressed={}
+        self.tc_pc=this_pc();self.tc_next_wait={};self.tc_next_lines=[];self.tc_next_window=None
         font=tkfont.Font(font=('맑은 고딕',8))
         # 글자가 바뀌어도 버튼 폭이 흔들리지 않게 가장 긴 글자("건조 00:00")에 맞춰 둡니다.
         self.tc_width=max(font.measure(text) for text in TC_STEPS+('TC 완료','TC 취소','TC 00:00','건조 00:00'))+2*3+4
@@ -1906,6 +1925,7 @@ class App(tk.Tk):
             op['clear']=True
         elif kind=='run' or (kind=='alarm' and step==4):op['end']=True    # 가는 중에 한 번 더 · 2차건조 알람 뒤: 끝
         else:op['step']=1 if kind=='idle' else step+1                    # 시작 · 알람 뒤 · 끝낸 뒤: 다음 과정 시작
+        if op.get('step')==1:op['pc']=self.tc_pc                         # 1차TC를 누른 PC(2시간 뒤 알람이 뜰 곳)
         if self.send(op):self.tc_pressed[p['id']]=pressed
     def tick_tc(self):
         """반 초마다: 남은 시간을 고쳐 쓰고, 10분이 끝난 판을 깜빡이고, 방금 끝난 판은 알림창과 소리로 알립니다."""
@@ -1924,6 +1944,7 @@ class App(tk.Tk):
                         self.tc_alerted.add(mark)
                         if -left<=TC_FRESH_SECONDS:due.append(tc_alarm_text(p,step))
             if due:self.show_tc_alarm(due)
+            self.check_tc_next(moment)
         finally:
             self.after(500,self.tick_tc)
     def show_tc_alarm(self,lines):
@@ -1963,6 +1984,77 @@ class App(tk.Tk):
         toast,self.tc_toast=self.tc_toast,None
         if toast is not None:
             try:toast.destroy()
+            except tk.TclError:pass
+    def check_tc_next(self,moment=None):
+        """1차TC를 누르고 2시간이 지난 판이 있으면 '판 추가 투입 요망' 팝업을 띄웁니다. 이 PC에서 1차TC를 누른 판만 봅니다.
+
+        판 색·깜빡임·10분 알람과는 따로 돕니다. 지금 보고 있는 날짜의 판에서 기다릴 것을 챙겨 두므로(tc_next_wait),
+        그 뒤에 다른 날짜를 열어 봐도 시간이 되면 뜹니다. 그 날짜를 보고 있는데 판이 더는 해당하지 않으면
+        (TC 취소 · 판 삭제) 기다리던 것을 지웁니다."""
+        moment=moment or datetime.now().astimezone()
+        seen=set()
+        for key,card in list(self.cards.items()):
+            if key.startswith('popup:'):continue
+            p=card['plate'];first=p.get('tc_first')
+            if not self.tc_pc or not isinstance(first,dict) or first.get('pc')!=self.tc_pc or tc_stage(p,moment)[0]=='idle':continue
+            try:
+                started=datetime.fromisoformat(first['at']);moment-started
+            except (KeyError,TypeError,ValueError):continue
+            mark=(p['id'],first['at']);seen.add(mark)
+            if mark not in self.tc_alerted and mark not in self.tc_next_wait:
+                title=plate_title(p)+(' 판' if p.get('type') not in ('cnt','complete') else '')
+                self.tc_next_wait[mark]=(self.day,started,title)
+        due=[]
+        for mark,(day,started,title) in list(self.tc_next_wait.items()):
+            if day==self.day and mark not in seen:
+                del self.tc_next_wait[mark];continue
+            late=(moment-started).total_seconds()-TC_NEXT_SECONDS
+            if late<0:continue
+            del self.tc_next_wait[mark];self.tc_alerted.add(mark)
+            if late<=TC_NEXT_GRACE:due.append(title+' · 1차TC '+started.strftime('%H:%M')+' 시작')
+        if due:self.show_tc_next(due)
+    def show_tc_next(self,lines):
+        """주모니터 가운데의 팝업 "판 투입 2시간 경과 · 판 추가 투입 요망". 확인을 누를 때까지 다른 창 위에 떠 있습니다.
+
+        쓰던 창의 입력은 빼앗지 않습니다(다른 프로그램에 치던 Enter 로 닫혀 버리지 않게) — 마우스로 확인을 누릅니다.
+        확인하기 전에 다른 판도 2시간이 되면 같은 팝업에 줄을 더합니다."""
+        self.tc_next_lines=self.tc_next_lines+list(lines)
+        old,self.tc_next_window=self.tc_next_window,None
+        if old is not None:
+            try:old.destroy()
+            except tk.TclError:pass
+        dialog=None
+        try:
+            left,top,right,bottom=monitor_work_area(self,primary=True)
+            dialog=tk.Toplevel(self);dialog.withdraw();dialog.overrideredirect(True);dialog.configure(bg=TC_ALARM)
+            frame=tk.Frame(dialog,bg=TC_ALARM,padx=18,pady=14);frame.pack(fill='both',expand=True,padx=1,pady=1)
+            for text,font,pady in (('지후니우스 · 세척일보 알람',('맑은 고딕',9),(0,10)),('판 투입 2시간 경과',('맑은 고딕',12,'bold'),(0,2)),
+                                   ('판 추가 투입 요망',('맑은 고딕',20,'bold'),(0,8))):
+                tk.Label(frame,text=text,bg=TC_ALARM,fg=TC_ALARM_TEXT,font=font,anchor='w').pack(fill='x',pady=pady)
+            for line in self.tc_next_lines[-10:]:
+                tk.Label(frame,text=line,bg=TC_ALARM,fg=TC_ALARM_TEXT,font=('맑은 고딕',10),anchor='w').pack(fill='x')
+            tk.Button(frame,text='확인',command=self.close_tc_next,bg=TC_TEXT,fg='#ffffff',activebackground='#22345a',activeforeground='#ffffff',
+                      relief='flat',bd=0,padx=24,pady=5,takefocus=False,cursor='hand2',font=('맑은 고딕',10,'bold')).pack(anchor='e',pady=(14,0))
+            dialog.update_idletasks()
+            width=max(320,dialog.winfo_reqwidth());height=dialog.winfo_reqheight()
+            x=left+max(0,(right-left-width)//2);y=top+max(0,(bottom-top-height)//2)
+            try:show_toast_noactivate(dialog,x,y,width,height)
+            except Exception:     # 입력을 빼앗지 않는 방법이 안 되면 보통 창으로라도 띄움
+                dialog.geometry('{}x{}+{}+{}'.format(width,height,max(0,x),max(0,y)))
+                dialog.attributes('-topmost',True);dialog.deiconify()
+            self.tc_next_window=dialog
+        except Exception:         # 그래도 못 띄우면 소리와 아랫줄 글로 남김
+            if dialog is not None:
+                try:dialog.destroy()
+                except tk.TclError:pass
+            try:self.status.set('판 투입 2시간 경과 · 판 추가 투입 요망 · '+' / '.join(self.tc_next_lines[-3:]))
+            except Exception:pass
+        tc_alarm_sound()
+    def close_tc_next(self):
+        self.tc_next_lines=[]
+        window,self.tc_next_window=self.tc_next_window,None
+        if window is not None:
+            try:window.destroy()
             except tk.TclError:pass
     def widen_for_tc(self):
         """TC 버튼이 들어간 만큼 창을 한 번 넓힙니다("세척일보 기본폭을 버튼하나 늘어난만큼 늘리는건 ㅇㅋ").
