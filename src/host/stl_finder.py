@@ -47,8 +47,11 @@ from tkinter import filedialog, font as tkfont, messagebox, ttk
 APP_NAME = "STL 파일 찾기"
 SEARCH_EXTENSIONS = frozenset({".stl"})
 EXCLUDED_FOLDER_NAMES = frozenset({"tempedent"})
-DEFAULT_FOLDER = r"\\srvc5352374b\생산공유폴더\★커스텀 오더 2026년"
-LEGACY_DEFAULT_FOLDER = r"\\192.168.0.254\내부공유폴더\★커스텀 오더 2026년"
+DEFAULT_FOLDER = r"\\192.168.0.50\생산공유폴더\★커스텀 오더 2026년"
+# 예전 기본 폴더들(2026-12-05 서버가 srvc5352374b → 192.168.0.50 으로 바뀜). 기억된 폴더가 이 중 하나이고
+# 지금 기본 폴더로 저장한 것이 아니면 새 기본 폴더로 넘어갑니다.
+LEGACY_DEFAULT_FOLDER = (r"\\192.168.0.254\내부공유폴더\★커스텀 오더 2026년",
+                         r"\\srvc5352374b\생산공유폴더\★커스텀 오더 2026년")
 CONFIG_DIR = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "DentalFileFinder"
 CONFIG_FILE = CONFIG_DIR / "settings.json"
 TOOTH_MATCH_PRIORITY = {"individual": 0, "filename": 0, "patient_only": 0,
@@ -1004,7 +1007,8 @@ class App:
                 # Explicit per-PC choices survive changes to the bundled default.
                 if isinstance(folder, str) and folder.strip():
                     if (data.get('default_folder') != DEFAULT_FOLDER
-                            and PureWindowsPath(folder.strip().strip('"')) == PureWindowsPath(LEGACY_DEFAULT_FOLDER)):
+                            and any(PureWindowsPath(folder.strip().strip('"')) == PureWindowsPath(legacy)
+                                    for legacy in LEGACY_DEFAULT_FOLDER)):
                         folder = DEFAULT_FOLDER
                     self.folder.set(folder)
                 for key, variable in [("prefer_lab", self.prefer_lab), ("fuzzy_names", self.fuzzy_names)]:

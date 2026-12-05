@@ -4,7 +4,7 @@ r"""파일만 가져오기 / 리스트만 만들기 / 파일 + 리스트 만들�
 
 Windows / Python 3.8 이상. 추가 패키지 설치 없이 실행합니다.
 지후니우스.pyw를 더블클릭하면 콘솔 창 없이 프로그램 화면만 열립니다.
-기본 검색 기준: \\srvc5352374b\생산공유폴더\★NC프로그램파일
+기본 검색 기준: \\192.168.0.50\생산공유폴더\★NC프로그램파일
 연도 입력칸에 2026처럼 입력하면 ★ 2026 폴더를 선택합니다. 기본값은 2026입니다.
 7.1 또는 07.01, 10.12처럼 날짜 폴더를 지정합니다.
 날짜 폴더 칸에는 켤 때 오늘 날짜가 들어가고, 켜 둔 채로는 매일 오전 8시에 그날 날짜로 바뀝니다.
@@ -88,8 +88,11 @@ APP_DIR = Path(__file__).resolve().parent
 LEGACY_BACKUP_DIR = APP_DIR / "_3999통합백업"
 TARGET_GAP_LINES = 76
 PROGRAM_YEAR = 2026
-PROGRAM_BASE_ROOT = r"\\srvc5352374b\생산공유폴더\★NC프로그램파일"
-LEGACY_PROGRAM_BASE_ROOT = r"\\192.168.0.254\내부공유폴더\★NC프로그램파일"
+PROGRAM_BASE_ROOT = r"\\192.168.0.50\생산공유폴더\★NC프로그램파일"
+# 예전 기본 경로들. 이 PC에 기억된 경로가 이 중 하나이고 지금 기본 경로로 저장한 것이 아니면 새 기본 경로로 넘어갑니다
+# (2026-12-05 서버가 srvc5352374b → 192.168.0.50 으로 바뀜. 사용자 "새서버로 배포해야함").
+LEGACY_PROGRAM_BASE_ROOTS = (r"\\192.168.0.254\내부공유폴더\★NC프로그램파일",
+                             r"\\srvc5352374b\생산공유폴더\★NC프로그램파일")
 HANDOVER_SHARED_PARENT = r"\\192.168.0.254\내부공유폴더\생산관리\일일 업무 보고\최지훈"
 HANDOVER_FOLDER_NAME = "지후니우스_인수인계"
 DESTINATION_CANDIDATES = ("F:/", "G:/")
@@ -1312,7 +1315,8 @@ def load_program_base_root():
         if isinstance(value, dict):
             selected = normalize_program_base_root(value.get('base_root'))
             if (value.get('default_base_root') != PROGRAM_BASE_ROOT
-                    and PureWindowsPath(selected) == PureWindowsPath(LEGACY_PROGRAM_BASE_ROOT)):
+                    and any(PureWindowsPath(selected) == PureWindowsPath(legacy)
+                            for legacy in LEGACY_PROGRAM_BASE_ROOTS)):
                 return PROGRAM_BASE_ROOT
             return selected
     except (OSError, ValueError, WorkError):
@@ -6136,7 +6140,7 @@ class IntegrationApp:
 
 
 
-SUITE_APP_VERSION = '2026.12.05.2'
+SUITE_APP_VERSION = '2026.12.05.3'
 SUITE_UPDATE_PROTOCOL = 1
 SuiteUpdater = ...  # build: tools/build_app.py
 def suite_update_marker():

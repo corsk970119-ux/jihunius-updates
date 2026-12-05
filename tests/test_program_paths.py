@@ -122,26 +122,42 @@ class ProgramPathsTests(unittest.TestCase):
 
     def test_nc_old_default_switches_to_production_share_but_explicit_choice_is_retained(self):
         old = r'\\192.168.0.254\내부공유폴더\★NC프로그램파일'
-        new = r'\\srvc5352374b\생산공유폴더\★NC프로그램파일'
+        previous = r'\\srvc5352374b\생산공유폴더\★NC프로그램파일'       # 2026-12-05 서버가 바뀌기 전의 기본 경로
+        new = r'\\192.168.0.50\생산공유폴더\★NC프로그램파일'
+        self.assertEqual(load_app().PROGRAM_BASE_ROOT, new)
         path = self.app.program_settings_path()
         path.parent.mkdir(parents=True, exist_ok=True)
-        for saved in (old, old.replace('\\', '/'), old + '\\'):
-            with self.subTest(saved=saved):
-                path.write_text(json.dumps({'base_root': saved}), encoding='utf-8')
-                before = path.read_bytes()
-                self.assertEqual(load_app().load_program_base_root(), new)
-                self.assertEqual(path.read_bytes(), before)
-        # Choosing a different custom root, or explicitly reselecting the old
+        self.assertEqual(load_app().load_program_base_root(), new)          # 경로를 저장한 적 없는 PC
+        for saved in (old, old.replace('\\', '/'), old + '\\', previous, previous.upper(), previous + '\\'):
+            for marker in ({}, {'default_base_root': old}, {'default_base_root': previous}):
+                with self.subTest(saved=saved, marker=marker):
+                    path.write_text(json.dumps(dict(base_root=saved, **marker)), encoding='utf-8')
+                    before = path.read_bytes()
+                    self.assertEqual(load_app().load_program_base_root(), new)
+                    self.assertEqual(path.read_bytes(), before)
+        # Choosing a different custom root, or explicitly reselecting an old
         # server in the new version, must survive the next launch.
-        for selected in (r'Z:\★NC프로그램파일', r'\\NAS-B\별도 작업', old):
+        for selected in (r'Z:\★NC프로그램파일', r'\\NAS-B\별도 작업', old, previous):
             self.app.save_program_base_root(selected)
             self.assertEqual(load_app().load_program_base_root(), selected)
+        # 예전 버전에서 직접 고른 다른 폴더는 서버가 바뀌어도 그대로
+        path.write_text(json.dumps({'base_root': r'\\NAS-B\별도 작업', 'default_base_root': previous}), encoding='utf-8')
+        self.assertEqual(load_app().load_program_base_root(), r'\\NAS-B\별도 작업')
 
     def test_stl_old_default_switches_without_losing_filters_or_explicit_old_server_choice(self):
         old = r'\\192.168.0.254\내부공유폴더\★커스텀 오더 2026년'
-        new = r'\\srvc5352374b\생산공유폴더\★커스텀 오더 2026년'
+        previous = r'\\srvc5352374b\생산공유폴더\★커스텀 오더 2026년'    # 2026-12-05 서버가 바뀌기 전의 기본 폴더
+        new = r'\\192.168.0.50\생산공유폴더\★커스텀 오더 2026년'
         module = self.app.load_stl_finder()
+        self.assertEqual(module.DEFAULT_FOLDER, new)
         module.CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+        for saved, marker in ((previous, {'default_folder': previous}), (previous, {}), (previous + '\\', {'default_folder': old}),
+                              ('"' + previous + '"', {'default_folder': previous})):
+            with self.subTest(saved=saved, marker=marker):               # 예전 서버를 기본값으로 쓰던 PC
+                module.CONFIG_FILE.write_text(json.dumps(dict(folder=saved, **marker)), encoding='utf-8')
+                self.assertEqual(stl_app(module).folder.get(), new)
+        module.CONFIG_FILE.write_text(json.dumps({'folder': r'D:\내 STL', 'default_folder': previous}), encoding='utf-8')
+        self.assertEqual(stl_app(module).folder.get(), r'D:\내 STL')       # 직접 고른 폴더는 그대로
         for marker in ({}, {'default_folder': old}):
             module.CONFIG_FILE.write_text(json.dumps(dict(folder=old, prefer_lab=False,
                 fuzzy_names=False, period_mode='지정 기간', start_date='2026-10-01',
