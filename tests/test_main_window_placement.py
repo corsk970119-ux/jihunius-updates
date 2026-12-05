@@ -98,6 +98,18 @@ class MainWindowPlacementTests(unittest.TestCase):
   self.assertEqual(self.geometry(app)[0],1320)                            # 펼치면 최소 1320
   self.close_app(app)
   again=self.launch();self.assertEqual(self.geometry(again),(1000,h,2100,95));self.close_app(again)
+ def test_window_at_its_narrowest_expands_by_the_panel_and_comes_back(self):
+  # 사용자 요청(2026-12-04): 메인 창을 예전 최소 폭(1000)보다 좁힐 수 있게. 그 폭에서도 인수인계 칸은 320만큼만 늘었다 줄어든다.
+  app=self.launch();h=self.tall(app);w=app.minimum_width
+  self.assertLessEqual(w,1000)
+  app.window.geometry('{}x{}+2100+95'.format(w,h));app.window.update()
+  self.assertEqual(self.geometry(app),(w,h,2100,95))
+  app.toggle_handover();app.window.update()
+  self.assertEqual((self.geometry(app),app.window.minsize()[0]),((w+320,h,1780,95),w+320))
+  app.toggle_handover();app.window.update()
+  self.assertEqual((self.geometry(app),app.window.minsize()[0]),((w,h,2100,95),w))
+  app.toggle_handover();app.window.update();self.close_app(app)            # 펼친 채로 끔
+  again=self.launch();self.assertEqual(self.geometry(again),(w,h,2100,95));self.close_app(again)
  def test_closed_panel_changes_nothing_about_what_is_remembered(self):
   app=self.launch();h=self.tall(app);app.window.geometry('1210x{}+140+70'.format(h));app.window.update()
   app.toggle_handover();app.window.update();app.toggle_handover();app.window.update()   # 펼쳤다 접음

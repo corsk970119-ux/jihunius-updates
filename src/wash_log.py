@@ -34,6 +34,134 @@ def plate_title(plate):
 def now():
     return datetime.now().astimezone().isoformat(timespec='seconds')
 
+# ── 1차·2차 TC (사용자 요청 2026-12-04) ──────────────────────────────────────────────
+# 판마다 버튼 하나(투입 왼쪽)로 1차TC → 1차건조 → 2차TC → 2차건조를 차례로 넘깁니다. 과정마다 10분이고,
+# 10분이 끝나면 그 판이 빨강으로 깜빡이며 알림이 뜹니다. 판에 적힌 시작 시각으로 PC마다 따로 세므로
+# 세척일보를 켠 모든 PC에서 알림이 뜹니다("알람은 그냥 다뜨게해줘 어짜피 공유되는거니까").
+# 버튼: 알람이 뜬 뒤에 누르면 다음 과정 시작, 10분이 가는 중에 한 번 더 누르면 그 과정이 끝납니다(취소가 아님 —
+# "취소 말고 한번 더 누르면 그과정이 끝나는걸로"). 2차건조까지 다 끝난 뒤에 한 번 더 누르면 TC 기록을 지웁니다
+# ("TC도 마지막에 다한다음에 한번 더 누르면 취소되게" — 투입·포장완료의 취소처럼 한 번 묻습니다). Ctrl+Z로도 되돌립니다.
+# 판 색은 일의 순서(TC세척 → 투입 → 포장완료)에서 뒤쪽 것이 먼저입니다: 포장완료 초록 > 투입 노랑 > TC 하늘·보라
+# ("TC세척 -> 투입 -> 포장완료 이 순서라 뒤에 순서면 그 순서 불이 들어와야함"). 10분 알람(빨강 깜빡임)은 투입한 판에도 뜹니다.
+# 판에는 'tc': {'step': 1~4, 'at': 시작 시각, 'end': 끝낸 시각(있을 때만)} 한 칸만 더 적습니다.
+# 이 칸을 모르는 예전 버전은 판을 통째로 읽고 쓰므로 지우지 않고 그대로 둡니다.
+TC_STEPS = ('1차TC', '1차건조', '2차TC', '2차건조')
+TC_SECONDS = 600
+TC_COLORS, TC_TEXT = ('#8ec5f2', '#c4aff0'), '#14213a'     # 1차 하늘 · 2차 보라("1차건조 하늘색 2차건조 보라색")
+TC_BUTTONS = ('#3f5a76', '#545176')                         # 남은 시간이 가는 동안의 버튼 색(판 색을 어둡게 한 것)
+TC_ALARM, TC_ALARM_TEXT = '#c62f2f', '#ffffff'
+TC_FRESH_SECONDS = 60    # 끝난 지 이보다 오래된 것은 깜빡이기만 하고 알림창·소리는 내지 않음(프로그램을 늦게 켰을 때)
+TC_TOAST_MS = 10000      # 알림창이 떠 있는 시간. 판의 깜빡임은 버튼을 누를 때까지 계속됩니다.
+TC_TOAST_RAISE = 100     # 메인 창의 머신 알림(같은 구석)과 겹치지 않게 그만큼 위에 띄움
+
+def tc_stage(plate, moment=None):
+    """판의 TC 상태 (kind, step, left).
+
+    kind — 'idle' 시작 전 · 'run' 10분이 가는 중 · 'alarm' 10분이 끝났고 아직 버튼을 누르지 않음 ·
+    'wait' 가는 중에 끝냈고 다음 과정을 시작할 차례 · 'done' 2차건조까지 끝남. left 는 남은 초(끝났으면 0 이하)."""
+    tc = plate.get('tc')
+    if not isinstance(tc, dict) or tc.get('step') not in (1, 2, 3, 4):
+        return 'idle', 0, 0
+    step = tc['step']
+    if tc.get('end'):
+        return ('done' if step == 4 else 'wait'), step, 0
+    try:
+        started = datetime.fromisoformat(tc['at'])
+        left = TC_SECONDS - ((moment or datetime.now().astimezone()) - started).total_seconds()
+    except (KeyError, TypeError, ValueError):
+        return ('done' if step == 4 else 'wait'), step, 0   # 시작 시각을 읽을 수 없으면 알람 없이 다음 차례로 둠
+    return ('run' if left > 0 else 'alarm'), step, left
+
+def tc_button_text(kind, step, left):
+    """TC 버튼 글자: 남은 시간이 나오면 진행 중, 과정 이름이 나오면 그것을 시작할 차례."""
+    if kind == 'idle':
+        return TC_STEPS[0]
+    if kind == 'run':
+        seconds = min(TC_SECONDS, int(left) + (1 if left > int(left) else 0))
+        return ('TC ' if step in (1, 3) else '건조 ') + '{:02d}:{:02d}'.format(seconds // 60, seconds % 60)
+    if kind == 'done':
+        return 'TC 취소'                     # 다 끝난 판: 한 번 더 누르면 TC 기록을 지움(투입의 '취소'와 같은 자리)
+    return TC_STEPS[step] if step < 4 else 'TC 완료'
+
+def tc_alarm_text(plate, step):
+    """알림창에 쓰는 두 줄: ('4번 판 · 1차건조 10분 끝', '14:09에 시작 · 다음은 2차TC')"""
+    try:
+        started = datetime.fromisoformat(plate['tc']['at']).strftime('%H:%M') + '에 시작 · '
+    except (KeyError, TypeError, ValueError):
+        started = ''
+    title = plate_title(plate) + (' 판' if plate.get('type') not in ('cnt', 'complete') else '')
+    return (title + ' · ' + TC_STEPS[step - 1] + ' 10분 끝',
+            started + ('다음은 ' + TC_STEPS[step] if step < 4 else 'TC 버튼을 누르면 끝'))
+
+def monitor_work_area(window, primary=False):
+    """창이 놓인 모니터(primary=True 면 주모니터)의 작업 영역 (left, top, right, bottom)."""
+    if os.name != 'nt':
+        return 0, 0, window.winfo_screenwidth(), window.winfo_screenheight()
+    import ctypes
+    from ctypes import wintypes
+    class MonitorInfo(ctypes.Structure):
+        _fields_ = [('size', wintypes.DWORD), ('monitor', wintypes.RECT),
+                    ('work', wintypes.RECT), ('flags', wintypes.DWORD)]
+    user = ctypes.WinDLL('user32', use_last_error=True)
+    user.GetMonitorInfoW.argtypes = [wintypes.HANDLE, ctypes.POINTER(MonitorInfo)]
+    user.GetMonitorInfoW.restype = wintypes.BOOL
+    if primary:
+        user.MonitorFromPoint.argtypes = [wintypes.POINT, wintypes.DWORD]
+        user.MonitorFromPoint.restype = wintypes.HANDLE
+        monitor = user.MonitorFromPoint(wintypes.POINT(0, 0), 1)
+    else:
+        user.MonitorFromWindow.argtypes = [wintypes.HWND, wintypes.DWORD]
+        user.MonitorFromWindow.restype = wintypes.HANDLE
+        monitor = user.MonitorFromWindow(window.winfo_id(), 2)
+    info = MonitorInfo(); info.size = ctypes.sizeof(info)
+    if not monitor or not user.GetMonitorInfoW(monitor, ctypes.byref(info)):
+        raise OSError('모니터 작업 영역을 확인하지 못했습니다.')
+    r = info.work
+    return r.left, r.top, r.right, r.bottom
+
+def show_toast_noactivate(dialog, x, y, width, height):
+    """알림창을 띄우되 쓰던 창의 입력을 빼앗지 않습니다(메인 창의 머신 알림과 같은 방법)."""
+    dialog.geometry('{}x{}+{}+{}'.format(width, height, max(0, x), max(0, y)))
+    dialog.update_idletasks()
+    if os.name != 'nt':
+        dialog.attributes('-topmost', True)
+        dialog.deiconify()
+        return
+    import ctypes
+    from ctypes import wintypes
+    user = ctypes.WinDLL('user32', use_last_error=True)
+    user.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]; user.GetAncestor.restype = wintypes.HWND
+    hwnd = user.GetAncestor(dialog.winfo_id(), 2)
+    if not hwnd:
+        raise OSError('알림 창을 확인하지 못했습니다.')
+    getter = user.GetWindowLongPtrW if ctypes.sizeof(ctypes.c_void_p) == 8 else user.GetWindowLongW
+    setter = user.SetWindowLongPtrW if ctypes.sizeof(ctypes.c_void_p) == 8 else user.SetWindowLongW
+    getter.argtypes = [wintypes.HWND, ctypes.c_int]; getter.restype = ctypes.c_ssize_t
+    setter.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_ssize_t]; setter.restype = ctypes.c_ssize_t
+    flags = (getter(hwnd, -20) | 0x08000000 | 0x80) & ~0x40000  # NOACTIVATE, TOOLWINDOW
+    ctypes.set_last_error(0)
+    if not setter(hwnd, -20, flags) and ctypes.get_last_error():
+        raise ctypes.WinError(ctypes.get_last_error())
+    user.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int,
+                                  ctypes.c_int, ctypes.c_int, wintypes.UINT]
+    user.SetWindowPos.restype = wintypes.BOOL
+    dialog.deiconify()
+    dialog.update_idletasks()
+    user.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]; user.ShowWindow.restype = wintypes.BOOL
+    user.ShowWindow(hwnd, 4)  # SW_SHOWNOACTIVATE
+    if not user.SetWindowPos(hwnd, -1, x, y, width, height, 0x10 | 0x20 | 0x40):
+        raise ctypes.WinError(ctypes.get_last_error())
+
+def tc_alarm_sound():
+    """알림 소리 한 번(Windows 알림음). 소리를 낼 수 없어도 알림창과 깜빡임은 그대로입니다."""
+    if os.name != 'nt':
+        return
+    try:
+        import winsound
+        winsound.PlaySound('SystemNotification', winsound.SND_ALIAS | winsound.SND_ASYNC)
+    except Exception:
+        pass
+
 class LockBusyError(RuntimeError):
     pass
 
@@ -526,6 +654,12 @@ def apply_op(data, op):
     elif kind == 'washed':
         expect(plate.get('washed'), op['old'])
         plate['washed'] = now() if op['value'] else None
+    elif kind == 'tc':
+        # 눌렀을 때 화면에 보이던 값(old)에서만 바뀝니다. clear: TC 기록을 지움 · end: 지금 과정을 끝냄 · step: 그 과정을 시작함.
+        expect(plate.get('tc'), op['old'])
+        if op.get('clear'): plate.pop('tc', None)
+        elif op.get('end'): plate['tc'] = dict(plate['tc'], end=now())
+        else: plate['tc'] = {'step': int(op['step']), 'at': now()}
     elif kind == 'delete':
         expect(plate,op['old'])
         remember_deleted(day,plate,'delete',plate=copy.deepcopy(plate),position=day['plates'].index(plate))
@@ -553,7 +687,7 @@ def describe_operation(op,data):
     if kind=='cells':return day+' '+title+'\n'+'\n'.join(str(i+1)+'번째 칸: '+value for i,old,value in op['changes'])
     if kind=='tool':return str(op['index']+1)+'호기 공구대: '+op['value']
     if kind=='note':return '부서 메모 ('+op['dept']+'): '+op['text']
-    names={'reorder':'판 순서 변경','washed':'포장완료 표시 변경','put':'투입 표시 변경','delete':'판 삭제','row':'칸 추가','remove_row':'마지막 칸 삭제','add':'판 추가','add_cnt':'CNT판 추가','add_complete':'완료판 추가','undo':'되돌리기','clear_notes':'부서 메모 비우기','delete_day':'날짜 일보 삭제','restore':'삭제 내용 복구','day':'날짜 열기','purge_backups':'백업 정리','purge_legacy':'이전 통합 백업 정리'}
+    names={'reorder':'판 순서 변경','washed':'포장완료 표시 변경','put':'투입 표시 변경','tc':'TC 과정 변경','delete':'판 삭제','row':'칸 추가','remove_row':'마지막 칸 삭제','add':'판 추가','add_cnt':'CNT판 추가','add_complete':'완료판 추가','undo':'되돌리기','clear_notes':'부서 메모 비우기','delete_day':'날짜 일보 삭제','restore':'삭제 내용 복구','day':'날짜 열기','purge_backups':'백업 정리','purge_legacy':'이전 통합 백업 정리'}
     return day+' '+(title+' · ' if op.get('plate') else '')+names.get(kind,kind)
 
 class RoundedButton(tk.Canvas):
@@ -642,6 +776,7 @@ class App(tk.Tk):
         except (OSError,ValueError):pass
         self.connected = False; self.connecting=False; self.store = None; self.active_folder = ''
         self._update_error_sequence = 0
+        self.start_tc()
         self.build(); self.protocol('WM_DELETE_WINDOW', self.close)
         self.data=initial();self.data['days'][self.day]=new_day();self.render()
         self.status.set('화면 미리보기 · 공유폴더 연결 중 · 아직 저장되지 않음')
@@ -1399,6 +1534,7 @@ class App(tk.Tk):
         for i,value in enumerate(p['cells']):
             if tree.exists(str(i)):tree.item(str(i),values=(i+1,value),tags=('even' if i%2==0 else 'odd',))
             else:tree.insert('','end',iid=str(i),values=(i+1,value),tags=('even' if i%2==0 else 'odd',))
+        self.paint_tc(card,p)
     def make_card(self,p,index,parent=None,view_key=None):
         parent=parent or self.gridframe
         floating=view_key is not None
@@ -1446,6 +1582,7 @@ class App(tk.Tk):
         tree.bind('<Configure>',lambda e:self.position_editor(pid))
         tree.bind('<MouseWheel>',lambda e:self.wheel(e) if getattr(self,'plate_drag',None) else None)
         self.cards[pid]={'frame':frame,'head':head,'title':title,'tree':tree,'host':tree_host,'put':put,'washed':washed,'plate':copy.deepcopy(p)}
+        self.add_tc_button(pid)
         tree.bind('<Button-1>',lambda e:self.select_cell(e,pid))
         tree.bind('<B1-Motion>',lambda e:self.drag(e,pid))
         tree.bind('<ButtonRelease-1>',lambda e:self.click_edit(pid))
@@ -1702,6 +1839,155 @@ class App(tk.Tk):
             messagebox.showinfo('포장완료된 판','완료취소 후 투입 표시를 변경해주세요.');return
         if p['put'] and not messagebox.askyesno('투입 취소',f"{plate_title(p)} 판의 투입 표시와 시간을 지울까요?"):return
         self.send({'kind':'put','plate':pid,'old':p['put'],'value':not bool(p['put'])})
+    # ── 1차·2차 TC ── 설명은 파일 위쪽 TC_STEPS 머리말 ─────────────────────────────────
+    def start_tc(self):
+        """TC에 쓰는 값들을 마련하고 반 초마다 도는 시계(tick_tc)를 겁니다. 화면을 만들기 전에 부릅니다."""
+        self.tc_alerted=set();self.tc_toast=None;self.tc_toast_timer=None;self.tc_flash=False;self.tc_pressed={}
+        font=tkfont.Font(font=('맑은 고딕',8))
+        # 글자가 바뀌어도 버튼 폭이 흔들리지 않게 가장 긴 글자("건조 00:00")에 맞춰 둡니다.
+        self.tc_width=max(font.measure(text) for text in TC_STEPS+('TC 완료','TC 취소','TC 00:00','건조 00:00'))+2*3+4
+        self.after(500,self.tick_tc)
+        self.after(400,self.widen_for_tc)
+    def add_tc_button(self,pid):
+        """판 제목 줄, 투입 왼쪽에 TC 버튼을 둡니다("버튼 위치는 투입 왼쪽에 있는게 좋겠어")."""
+        card=self.cards[pid];head=card['head']
+        for widget in head.grid_slaves(row=0):
+            column=int(widget.grid_info()['column'])
+            if column>=1:widget.grid(column=column+1)
+        button=self.button(head,TC_STEPS[0],lambda:self.press_tc(pid))
+        button.configure(font=('맑은 고딕',8),padx=3,pady=1)
+        tk.Canvas.configure(button,width=self.tc_width)
+        button.grid(row=0,column=1,padx=1)
+        tk.Misc.lower(button,card['put'])     # Tab으로 옮겨 갈 때도 투입 앞
+        card['tc']=button;card['tc_look']=None
+    def paint_tc(self,card,p,moment=None,changed_only=False):
+        """판 하나의 TC 모습: 버튼 글자와 판 색.
+
+        색은 일의 순서에서 뒤쪽 것이 먼저입니다 — 포장완료(초록) > 투입(노랑) > TC(1차 하늘 · 2차 보라). 그래서 TC 색은
+        아직 투입하지 않은 판에만 칠합니다. 10분이 끝난 판은 버튼을 누를 때까지 빨강으로 깜빡입니다(투입한 판도. 포장완료된
+        판은 초록 그대로 두고 알람도 내지 않습니다). paint_card 가 바탕(노랑·초록)을 칠한 뒤에 부르고, 시계(tick_tc)는
+        changed_only 로 불러 달라진 판만 다시 칠합니다."""
+        button=card.get('tc')
+        if button is None:return
+        kind,step,left=tc_stage(p,moment)
+        tone=0 if step<=2 else 1
+        text=tc_button_text(kind,step,left)
+        face=BUTTON if kind in ('idle','done') else (TC_BUTTONS[tone] if kind=='run' else ACCENT)
+        colors=None
+        if not p.get('washed'):
+            rest=(YELLOW,YTEXT) if p.get('put') else (TC_COLORS[tone],TC_TEXT)
+            if kind=='alarm':colors=(TC_ALARM,TC_ALARM_TEXT) if self.tc_flash else rest
+            elif kind!='idle' and not p.get('put'):colors=rest
+        look=(text,face,colors)
+        if changed_only and look==card.get('tc_look'):return
+        card['tc_look']=look
+        if colors:
+            bg,fg=colors
+            card['frame'].configure(bg=bg);card['head'].configure(bg=bg);card['host'].configure(bg=bg)
+            card['title'].configure(bg=bg,fg=fg)
+            for tag in ('even','odd'):card['tree'].tag_configure(tag,background=bg,foreground=fg)
+        button.configure(text=text,bg=face,activebackground='#2c3d59' if face==BUTTON else face)
+        tk.Canvas.configure(button,width=self.tc_width)
+        if colors or not changed_only:
+            for widget in card['head'].winfo_children():
+                if isinstance(widget,RoundedButton):widget.draw()     # 버튼 모서리 바탕도 지금 판 색으로(보라 → 노랑으로 바뀐 뒤에도)
+    def press_tc(self,pid):
+        p=self.cards[pid]['plate']
+        kind,step,left=tc_stage(p)
+        if p.get('washed'):
+            messagebox.showinfo('포장완료된 판','완료취소 후 TC를 눌러주세요.');return
+        # 한 번 누른 것이 두 번으로 들어가(더블클릭) 방금 시작한 과정이 바로 끝나지 않게 1초 안의 다시 누름은 넘깁니다.
+        pressed=time.monotonic()
+        if pressed-self.tc_pressed.get(p['id'],0)<1:return
+        if any(op.get('kind')=='tc' and op.get('plate')==p['id'] for op in self.pending_updates.values()):return
+        op={'kind':'tc','plate':pid,'old':copy.deepcopy(p.get('tc'))}
+        if kind=='done':                                                 # 다 끝난 뒤 한 번 더: TC 기록을 지움
+            if not messagebox.askyesno('TC 취소',f"{plate_title(p)} 판의 TC 기록을 지울까요?"):return
+            op['clear']=True
+        elif kind=='run' or (kind=='alarm' and step==4):op['end']=True    # 가는 중에 한 번 더 · 2차건조 알람 뒤: 끝
+        else:op['step']=1 if kind=='idle' else step+1                    # 시작 · 알람 뒤 · 끝낸 뒤: 다음 과정 시작
+        if self.send(op):self.tc_pressed[p['id']]=pressed
+    def tick_tc(self):
+        """반 초마다: 남은 시간을 고쳐 쓰고, 10분이 끝난 판을 깜빡이고, 방금 끝난 판은 알림창과 소리로 알립니다."""
+        if self.closing:return
+        try:
+            self.tc_flash=not self.tc_flash
+            moment=datetime.now().astimezone();due=[]
+            for key,card in list(self.cards.items()):
+                p=card['plate'];kind,step,left=tc_stage(p,moment)
+                if kind not in ('run','alarm'):continue
+                try:self.paint_tc(card,p,moment,changed_only=True)
+                except tk.TclError:continue      # 닫히는 중인 팝업
+                if kind=='alarm' and not p.get('washed') and not key.startswith('popup:'):
+                    mark=(p['id'],step,p['tc'].get('at'))
+                    if mark not in self.tc_alerted:
+                        self.tc_alerted.add(mark)
+                        if -left<=TC_FRESH_SECONDS:due.append(tc_alarm_text(p,step))
+            if due:self.show_tc_alarm(due)
+        finally:
+            self.after(500,self.tick_tc)
+    def show_tc_alarm(self,lines):
+        """주모니터 오른쪽 아래의 빨강 알림창과 소리 한 번. 알림창을 띄우지 못해도 판의 깜빡임은 그대로입니다."""
+        self.dismiss_tc_alarm()
+        dialog=None
+        try:
+            left,top,right,bottom=monitor_work_area(self,primary=True)
+            width=min(300,right-left-24)
+            dialog=tk.Toplevel(self);dialog.withdraw();dialog.overrideredirect(True);dialog.configure(bg=TC_ALARM)
+            frame=tk.Frame(dialog,bg=TC_ALARM,padx=10,pady=8);frame.pack(fill='both',expand=True,padx=1,pady=1)
+            header=tk.Frame(frame,bg=TC_ALARM);header.pack(fill='x')
+            tk.Label(header,text='지후니우스 · 세척일보',bg=TC_ALARM,fg=TC_ALARM_TEXT,font=('맑은 고딕',9)).pack(side='left')
+            tk.Button(header,text='×',command=self.dismiss_tc_alarm,bg=TC_ALARM,fg=TC_ALARM_TEXT,activebackground=TC_ALARM,
+                      activeforeground=TC_ALARM_TEXT,relief='flat',bd=0,takefocus=False,font=('맑은 고딕',10)).pack(side='right')
+            for title,body in lines:
+                for text,size in ((title,11),(body,9)):
+                    label=tk.Label(frame,text=text,bg=TC_ALARM,fg=TC_ALARM_TEXT,font=('맑은 고딕',size,'bold' if size==11 else 'normal'),
+                                   wraplength=width-28,justify='left',anchor='w')
+                    label.pack(fill='x',pady=(5 if size==11 else 2,0))
+                    label.bind('<Button-1>',lambda e:self.dismiss_tc_alarm())
+            dialog.update_idletasks()
+            height=dialog.winfo_reqheight()
+            show_toast_noactivate(dialog,right-width-12,max(top+12,bottom-height-12-TC_TOAST_RAISE),width,height)
+            self.tc_toast=dialog
+            self.tc_toast_timer=self.after(TC_TOAST_MS,self.dismiss_tc_alarm)
+        except Exception:     # 알림창은 덤입니다: 어떤 까닭으로든 띄우지 못하면 소리와 판의 깜빡임만 남깁니다.
+            if dialog is not None:
+                try:dialog.destroy()
+                except tk.TclError:pass
+        tc_alarm_sound()
+    def dismiss_tc_alarm(self):
+        timer,self.tc_toast_timer=self.tc_toast_timer,None
+        if timer is not None:
+            try:self.after_cancel(timer)
+            except tk.TclError:pass
+        toast,self.tc_toast=self.tc_toast,None
+        if toast is not None:
+            try:toast.destroy()
+            except tk.TclError:pass
+    def widen_for_tc(self):
+        """TC 버튼이 들어간 만큼 창을 한 번 넓힙니다("세척일보 기본폭을 버튼하나 늘어난만큼 늘리는건 ㅇㅋ").
+
+        이 PC가 기억해 둔 창 크기를 되살린 뒤에 딱 한 번 넓히고(설정에 적어 둠), 그 뒤로는 사용자가 맞춘 폭을 그대로 둡니다.
+        오른쪽으로 넓히면 모니터 밖으로 나가게 될 때(오른쪽 끝에 붙여 둔 창)는 오른쪽 끝을 그대로 두고 왼쪽으로 넓힙니다."""
+        if self.closing or self.cfg.get('tc_width'):return
+        state=getattr(self,'_window_state',None)
+        if not self.winfo_ismapped() or (state is not None and not state.ready):
+            self.after(200,self.widen_for_tc);return
+        extra=self.tc_width+2
+        try:
+            if self.state()!='normal':
+                self.after(2000,self.widen_for_tc);return      # 최대화·최소화해 둔 동안에는 미룸
+            x,y,width,height=self.winfo_x(),self.winfo_y(),self.winfo_width(),self.winfo_height()
+            place=''
+            try:
+                left,top,right,bottom=monitor_work_area(self)
+                if x+width<=right<x+width+extra:place='+{}+{}'.format(max(left,x-extra),y)
+            except Exception:pass
+            self.geometry('{}x{}{}'.format(width+extra,height,place))
+        except tk.TclError:pass
+        self.cfg['tc_width']=extra
+        try:self.save_config()
+        except OSError:pass
     def clear_notes(self):
         if not self.connected:return
         if self.busy:

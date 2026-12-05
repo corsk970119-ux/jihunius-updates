@@ -50,6 +50,36 @@ LARGE_LIST_FUNCTIONS={'pop_view','collect_pop','check_matched','pop_steps','summ
                       'describe_cover'}  # describe_cover: 오류 기록용 글만 만듦(입력 없음)
 LARGE_LIST_ADDITIONS={'SummaryUnavailable','TRANSIENT_VIEW_ERRORS','CHECK_SETTLE_SECONDS','LARGE_LIST_SUMMARY_READING'}
 
+# Approved 2026-12-04 (사용자 "지후니우스 메인 가로범위 지금보다 더 작게 설정할 수 있게"): 메인 창을 예전 최소 폭(1000)보다
+# 좁힐 수 있게 되면서, STL찾기의 기간 안내 글("시작·종료 날짜 모두 포함")이 줄 끝에서 잘리지 않게 창이 좁으면 기간 줄 아래로
+# 내린다. 글자 자리만 옮기며 검색·기간 계산·버튼 동작은 그대로다. 아래 글자 바꿈으로 예전 배치로 되돌린 뒤 나머지를 그대로
+# 비교하고, 자리를 옮기는 함수(place_period_hint) 하나만 비교에서 뺀다. 자리 옮김은 tests/test_main_layout.py가 확인한다.
+APPROVED_STL_PERIOD_HINT=(
+ ('options.grid(row=4, column=0, sticky="w", pady=(6, 0))','options.grid(row=3, column=0, sticky="w", pady=(6, 0))'),
+ ('''        self.period_row = period_row
+        self.period_hint = ttk.Label(settings, text="  시작·종료 날짜 모두 포함", style="STL.Caption.TLabel")
+        self.period_hint.pack(in_=period_row, side="left")
+        self.period_hint_inline = True
+        period_row.bind("<Configure>", self.place_period_hint, add="+")
+''','''        ttk.Label(period_row, text="  시작·종료 날짜 모두 포함", style="STL.Caption.TLabel").pack(side="left")
+'''))
+
+def approved_stl_period_hint(text):
+ for new,old in APPROVED_STL_PERIOD_HINT:
+  if text.count(new)!=1:raise AssertionError('STL 기간 안내 자리가 승인된 모양과 다릅니다: '+new.strip()[:60])
+  text=text.replace(new,old)
+ return text
+
+# Approved 2026-12-04 (사용자: "세척일보에 이제 1차tc 2차tc 기능을 넣어야함 … 10분 알람 타이머", "배포까지 해놔줘"):
+# 세척일보의 1차·2차 TC. 기존 정의에는 걸어 두는 줄만 더했고(아래 이름들), 나머지는 전부 새 정의다.
+# - 새 함수(모듈): TC 상태 계산·버튼 글자·알림 글·알림창 띄우기·소리. 새 메서드(App): 버튼·색·시계·알림·창 넓히기.
+# - 기존 정의에 더한 것: App.__init__ 의 self.start_tc(), make_card 의 self.add_tc_button(pid), paint_card 의
+#   self.paint_tc(card,p), apply_op 의 `elif kind == 'tc'` 갈래, describe_operation 의 이름표 한 칸('tc').
+# 투입·포장완료·칸 편집·저장·되돌리기 등 기존 동작은 그대로 기준본에 고정돼 있다. 새 동작은 tests/test_wash_tc.py가 확인한다.
+WASH_TC_FUNCTIONS={'tc_stage','tc_button_text','tc_alarm_text','monitor_work_area','show_toast_noactivate','tc_alarm_sound'}
+WASH_TC_METHODS={'start_tc','add_tc_button','paint_tc','press_tc','tick_tc','show_tc_alarm','dismiss_tc_alarm','widen_for_tc'}
+WASH_TC_HOOKS={'start_tc','add_tc_button','paint_tc'}
+
 def approved_reader_limits(text):
  for new,old in APPROVED_READER_LIMITS:
   text=text.replace(new,old)
@@ -82,7 +112,7 @@ class PrivatePackageTests(unittest.TestCase):
    elif k=='STL_FINDER_SOURCE':
     # Defaults and legacy-default loading changed intentionally. Path behavior
     # is covered by test_program_paths; the entire search engine stays pinned.
-    old=ast.parse(before[k]);new=ast.parse(after[k])
+    old=ast.parse(before[k]);new=ast.parse(approved_stl_period_hint(after[k]))
     for tree in (old,new):
      tree.body=[n for n in tree.body if not (isinstance(n,ast.Assign)
         and isinstance(n.targets[0],ast.Name)
@@ -94,7 +124,7 @@ class PrivatePackageTests(unittest.TestCase):
      NormalizeCalendarColors().visit(tree)
      for node in tree.body:
       if isinstance(node,ast.ClassDef) and node.name=='App':
-       node.body=[n for n in node.body if not (isinstance(n,ast.FunctionDef) and n.name=='load_settings')]
+       node.body=[n for n in node.body if not (isinstance(n,ast.FunctionDef) and n.name in ('load_settings','place_period_hint'))]
     self.assertEqual(ast.dump(old,include_attributes=False),ast.dump(new,include_attributes=False),k)
    elif k=='WASH_MES_SOURCE':self.assertEqual(before[k],approved_reader_limits(after[k]),k)
    else:self.assertEqual(before[k],after[k],k)
@@ -109,7 +139,25 @@ class PrivatePackageTests(unittest.TestCase):
     # refresh_note_notice 끝에서 깜빡임을 켜고 끄는 호출 한 줄 — self.blink_note_notice(unread). 읽음 처리·전송은 그대로.
     if (isinstance(node.value,ast.Call) and isinstance(node.value.func,ast.Attribute) and node.value.func.attr=='blink_note_notice'
         and isinstance(node.value.func.value,ast.Name) and node.value.func.value.id=='self'):return None
+    # Approved 2026-12-04 (TC): 걸어 두는 호출 세 줄 — self.start_tc() · self.add_tc_button(pid) · self.paint_tc(card,p).
+    if (isinstance(node.value,ast.Call) and isinstance(node.value.func,ast.Attribute) and node.value.func.attr in WASH_TC_HOOKS
+        and isinstance(node.value.func.value,ast.Name) and node.value.func.value.id=='self'):return None
     return self.generic_visit(node)
+   def visit_If(self,node):
+    # Approved 2026-12-04 (TC): apply_op 의 `elif kind == 'tc':` 갈래 하나. 빼고 나면 앞뒤 갈래가 예전처럼 이어진다.
+    node=self.generic_visit(node)
+    test=node.test
+    if (isinstance(test,ast.Compare) and isinstance(test.left,ast.Name) and test.left.id=='kind' and len(test.ops)==1
+        and isinstance(test.ops[0],ast.Eq) and isinstance(test.comparators[0],ast.Constant) and test.comparators[0].value=='tc'):
+     return node.orelse
+    return node
+   def visit_Dict(self,node):
+    # Approved 2026-12-04 (TC): describe_operation 의 작업 이름표에 'tc' 한 칸.
+    node=self.generic_visit(node)
+    keep=[i for i,key in enumerate(node.keys) if not (isinstance(key,ast.Constant) and key.value=='tc'
+          and isinstance(node.values[i],ast.Constant) and node.values[i].value=='TC 과정 변경')]
+    node.keys=[node.keys[i] for i in keep];node.values=[node.values[i] for i in keep]
+    return node
    def visit_Try(self,node):
     # Approved N3 visual: shared thin-scrollbar style call only (ttk layout/colors, no behavior).
     # Approved 2026-11-12: the same block also installs the shared Korean-input helper (install_korean_input).
@@ -140,6 +188,8 @@ class PrivatePackageTests(unittest.TestCase):
     node.body=[item for item in node.body if not (isinstance(item,ast.FunctionDef) and item.name=='after_ime')]
     # Approved 2026-11-16: the blink helper itself (버튼 색만 번갈아 칠함) is new; everything else stays pinned.
     node.body=[item for item in node.body if not (isinstance(item,ast.FunctionDef) and item.name=='blink_note_notice')]
+    # Approved 2026-12-04 (TC): 새 메서드들. 기존 메서드는 그대로 고정.
+    node.body=[item for item in node.body if not (isinstance(item,ast.FunctionDef) and item.name in WASH_TC_METHODS)]
     if node.name=='RoundedButton':
      for method in node.body:
       if isinstance(method,ast.FunctionDef) and method.name=='draw':
@@ -157,7 +207,7 @@ class PrivatePackageTests(unittest.TestCase):
     return self.generic_visit(node)
   old_defs={n.name:ast.dump(StripDiagnostics().visit(n),include_attributes=False) for n in ast.parse(old).body if isinstance(n,(ast.ClassDef,ast.FunctionDef))}
   for n in ast.parse((ROOT/'src/wash_log.py').read_text()).body:
-   if isinstance(n,(ast.ClassDef,ast.FunctionDef)) and n.name!='_diagnostic_error':
+   if isinstance(n,(ast.ClassDef,ast.FunctionDef)) and n.name!='_diagnostic_error' and n.name not in WASH_TC_FUNCTIONS:
     self.assertEqual(ast.dump(StripDiagnostics().visit(n),include_attributes=False),old_defs[n.name],n.name)
  def test_embedded_sources_match_reviewed_sources(self):
   payloads=assignments(ROOT/'apps/jihunius/app.pyw')['SUITE_COMPANIONS']
