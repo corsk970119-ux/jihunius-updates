@@ -1,4 +1,7 @@
-"""공유 저장 위치: '옮김 완료' 표시를 보기 전에는 예전 위치, 본 뒤에는 새 위치만 씁니다."""
+"""공유 저장 위치: '옮김 완료' 표시를 보기 전에는 예전 위치, 본 뒤에는 새 위치만 씁니다.
+
+서버가 바뀌기 전에 옮겨 쓰던 위치(EARLIER_ROOTS)를 기억하는 PC는 확인 없이 바로 지금 위치를 씁니다(ServerChangeTests).
+"""
 import importlib.util
 import json
 import os
@@ -40,6 +43,7 @@ class Sandbox(unittest.TestCase):
         self.base = Path(self.tmp.name)
         self.new = self.base / 'new' / '지후니우스 저장'
         self.new.mkdir(parents=True)
+        self.earlier = self.base / 'earlier-server' / '지후니우스 저장'     # 서버가 바뀌기 전에 옮겨 쓰던 위치(없어진 서버)
         self.state = self.base / 'pc' / 'storage_location.json'
         environment = patch.dict(os.environ, {'JIHUNIUS_STORAGE_STATE': str(self.state),
                                               'LOCALAPPDATA': str(self.base / 'pc')})
@@ -53,7 +57,13 @@ class Sandbox(unittest.TestCase):
     def storage(self):
         module = load('src/storage_location.py', 'storage_' + uuid.uuid4().hex)
         module.NEW_ROOT = str(self.new)
+        module.EARLIER_ROOTS = (str(self.earlier),)
         return module
+
+    def remember_earlier_place(self):
+        """서버가 바뀌기 전의 위치를 쓰던 PC(그때의 프로그램이 남긴 기억 파일)."""
+        self.state.parent.mkdir(parents=True, exist_ok=True)
+        self.state.write_text(json.dumps({'version': 1, 'moved': True, 'root': str(self.earlier)}), encoding='utf-8')
 
     def mark_moved(self, storage, value=None):
         (self.new / storage.MARKER_NAME).write_text(
@@ -208,6 +218,64 @@ class StorageLocationTests(Sandbox):
         window.after.assert_not_called()
 
 
+class ServerChangeTests(Sandbox):
+    """2026-12-05 서버가 바뀜: 예전 위치를 쓰던 PC는 확인 없이 바로 지금 위치를 씁니다(자료는 이미 옮겨져 있음)."""
+
+    def test_the_program_knows_the_new_server_and_the_one_before(self):
+        storage = load('src/storage_location.py', 'storage_' + uuid.uuid4().hex)
+        self.assertEqual(storage.NEW_ROOT, r'\\192.168.0.50\생산공유폴더\지후니우스 저장')
+        self.assertEqual(storage.EARLIER_ROOTS, (r'\\srvc5352374b\생산공유폴더\지후니우스 저장',))
+        self.assertNotIn(storage.NEW_ROOT, storage.EARLIER_ROOTS)
+        self.assertEqual(storage.earlier_folders('wash'), [os.path.join(storage.EARLIER_ROOTS[0], '세척일보')])
+
+    def test_a_pc_that_used_the_earlier_server_uses_the_new_place_at_once_without_the_network(self):
+        self.remember_earlier_place()
+        before = self.state.read_bytes()
+        storage = self.storage()
+        with patch.object(storage, 'marker_present', side_effect=AssertionError('network')), \
+                patch.object(storage, 'announce', side_effect=AssertionError('network')):
+            self.assertTrue(storage.moved())
+            for feature, name in storage.NEW_NAMES.items():
+                self.assertEqual(Path(storage.folder(feature)), self.new / name)
+                self.assertEqual(Path(storage.previous_folder(feature)), self.earlier / name)
+            self.assertEqual(Path(storage.update_marker()), self.new / storage.UPDATE_MARKER_NAME)
+            self.assertTrue(storage.check())
+            self.assertTrue(storage.startup_check('2026.12.05.1', wait=5))
+            window = Mock()
+            storage.attach(Mock(window=window))
+            window.after.assert_not_called()                     # 이미 지금 위치를 쓰므로 더 확인할 것이 없음
+        self.assertEqual(self.state.read_bytes(), before)        # 기억 파일은 그대로 둠
+        self.assertFalse(self.earlier.exists())                  # 예전 서버 쪽에는 아무것도 만들지 않음
+
+    def test_a_pc_that_never_moved_still_waits_for_the_marker_in_the_new_place(self):
+        storage = self.storage()
+        self.assertFalse(storage.moved())
+        self.assertIsNone(storage.previous_folder('protrusion'))
+        self.assertFalse(storage.check())
+        self.assertTrue(storage.folder('wash').endswith('세척일보') and '최지훈' in storage.folder('wash'))
+        self.mark_moved(storage, {'version': 1, 'moved': True, 'step': 2, 'from': str(self.earlier), 'tool': 'R2'})
+        self.assertTrue(storage.check())                         # 옮기기 프로그램이 남긴 표시를 그대로 알아봄
+        self.assertEqual(Path(storage.folder('wash')), self.new / '세척일보')
+        self.assertEqual(json.loads(self.state.read_text(encoding='utf-8')),
+                         {'version': 1, 'moved': True, 'root': str(self.new)})
+
+    def test_a_remembered_place_the_program_never_used_still_counts_as_not_moved(self):
+        storage = self.storage()
+        self.state.parent.mkdir(parents=True, exist_ok=True)
+        for place in ('somewhere else', str(self.earlier) + ' 2', '', None, 5):
+            self.state.write_text(json.dumps({'version': 1, 'moved': True, 'root': place}), encoding='utf-8')
+            self.assertFalse(storage.moved(), place)
+
+    def test_host_stores_use_the_new_place_on_a_pc_that_used_the_earlier_server(self):
+        self.remember_earlier_place()
+        m = load_app()
+        m.SuiteStorage.NEW_ROOT = str(self.new)
+        m.SuiteStorage.EARLIER_ROOTS = (str(self.earlier),)
+        self.assertEqual(m.HandoverStore().path, self.new / '인수인계')
+        self.assertEqual(Path(m.SuiteStorage.folder('wash_run')), self.new / '세척완료')
+        self.assertEqual(Path(m.suite_update_marker()), self.new / m.SuiteStorage.UPDATE_MARKER_NAME)
+
+
 class HostStorageTests(Sandbox):
     def host(self):
         module = load_app()
@@ -261,6 +329,7 @@ class CompanionStorageTests(Sandbox):
         pending = {'memo': {'key': 'memo', 'base': '', 'value': '아직 저장 못 한 메모', 'seq': 1}}
         protrusion.PendingRecovery(old_path).save(pending)                              # 옮기기 전에 보관된 입력
         storage = self.moved_storage()
+        storage.EARLIER_ROOTS = ()                                                      # 그 전에 옮겨 쓰던 위치가 없는 경우
         self.assertEqual(protrusion.shared_folder(), self.new / '돌출량 표')
         self.assertEqual(protrusion.SharedStore().folder, self.new / '돌출량 표')
         self.assertEqual(Path(protrusion.SharedStoreClient().folder), self.new / '돌출량 표')
@@ -280,6 +349,23 @@ class CompanionStorageTests(Sandbox):
         self.assertIsNone(protrusion.previous_shared_path(old_path))
         self.assertTrue(storage.moved())
 
+    def test_protrusion_table_keeps_unsaved_input_across_the_server_change(self):
+        protrusion = load('src/protrusion.py', 'protrusion_' + uuid.uuid4().hex)
+        before = self.earlier / '돌출량 표' / protrusion.SHARED_FILENAME
+        pending = {'memo': {'key': 'memo', 'base': '', 'value': '예전 서버에 저장 못 한 메모', 'seq': 1}}
+        protrusion.PendingRecovery(before).save(pending)                                # 서버가 바뀌기 전에 보관된 입력
+        self.remember_earlier_place()
+        self.as_companion_module(self.storage())
+        self.assertEqual(protrusion.shared_folder(), self.new / '돌출량 표')
+        new_path = protrusion.SharedStore().path
+        self.assertEqual(protrusion.previous_shared_path(new_path), before)
+        recovery = protrusion.PendingRecovery(new_path, previous_shared_path=protrusion.previous_shared_path(new_path))
+        self.assertEqual({key: item['value'] for key, item in recovery.load().items()}, {'memo': '예전 서버에 저장 못 한 메모'})
+        self.assertFalse(protrusion.PendingRecovery(before).path.exists())              # 이어받은 뒤 예전 보관본은 지움
+        self.assertEqual(protrusion.PendingRecovery(
+            new_path, previous_shared_path=protrusion.previous_shared_path(new_path)).load()['memo']['value'],
+            '예전 서버에 저장 못 한 메모')
+
     def test_protrusion_before_the_move_has_nothing_to_adopt(self):
         protrusion = load('src/protrusion.py', 'protrusion_' + uuid.uuid4().hex)
         self.as_companion_module(self.storage())
@@ -291,7 +377,7 @@ class CompanionStorageTests(Sandbox):
         self.assertEqual(special.shared_folder(), special.SHARED_FOLDER)
         operation = {'kind': 'notes', 'base': '', 'value': '아직 저장 못 한 특이사항'}
         special.PendingDraft(special.SHARED_FOLDER).save([operation])
-        self.moved_storage()
+        self.moved_storage().EARLIER_ROOTS = ()                                         # 그 전에 옮겨 쓰던 위치가 없는 경우
         self.assertEqual(special.shared_folder(), self.new / '특수 돌출량')
         self.assertEqual(special.TableStore().folder, self.new / '특수 돌출량')
         new_folder = special.shared_folder()
@@ -302,6 +388,30 @@ class CompanionStorageTests(Sandbox):
         self.assertEqual(special.PendingDraft(new_folder, previous=special.previous_folder(new_folder)).load(), [operation])
         self.assertIsNone(special.previous_folder(special.SHARED_FOLDER))
         self.assertEqual(special.TableStore(self.base / 'custom').folder, self.base / 'custom')
+
+    def test_special_table_keeps_unsaved_input_across_the_server_change(self):
+        special = load('src/special_table.py', 'special_' + uuid.uuid4().hex)
+        operation = {'kind': 'notes', 'base': '', 'value': '예전 서버에 저장 못 한 특이사항'}
+        special.PendingDraft(self.earlier / '특수 돌출량').save([operation])
+        self.remember_earlier_place()
+        self.as_companion_module(self.storage())
+        new_folder = special.shared_folder()
+        self.assertEqual(new_folder, self.new / '특수 돌출량')
+        self.assertEqual(special.previous_folder(new_folder), self.earlier / '특수 돌출량')
+        draft = special.PendingDraft(new_folder, previous=special.previous_folder(new_folder))
+        self.assertEqual(draft.load(), [operation])
+        self.assertFalse(special.PendingDraft(self.earlier / '특수 돌출량').path.exists())
+
+    def test_material_link_folder_follows_the_server_change(self):
+        try:
+            import material_ui
+        except Exception as error:                                # pragma: no cover - 화면 없는 환경
+            self.skipTest(str(error))
+        with patch.dict(os.environ):
+            os.environ.pop('JIHUNIUS_MATERIAL_SHARED', None)
+            self.remember_earlier_place()
+            self.as_companion_module(self.storage())
+            self.assertEqual(Path(material_ui.shared_folder()), self.new / '소재 사용량 조사')
 
     def test_material_link_folder_follows_the_move_unless_overridden(self):
         try:
@@ -316,17 +426,20 @@ class CompanionStorageTests(Sandbox):
             os.environ['JIHUNIUS_MATERIAL_SHARED'] = str(self.base / 'elsewhere')
             self.assertEqual(material_ui.shared_folder(), str(self.base / 'elsewhere'))
 
-    def run_wash_log(self, moved, saved_folder):
+    def run_wash_log(self, moved, saved_folder, remembered=None):
         """배포본에 실리는 세척일보 프로그램을 그대로 불러옵니다(창은 만들지 않음)."""
         source = companion_source(ROOT, 'wash-log').decode('utf-8')
         probe = load('src/storage_location.py', 'storage_' + uuid.uuid4().hex)
         if moved:
             self.state.parent.mkdir(parents=True, exist_ok=True)
-            self.state.write_text(json.dumps({'version': 1, 'moved': True, 'root': probe.NEW_ROOT}), encoding='utf-8')
+            self.state.write_text(json.dumps({'version': 1, 'moved': True, 'root': remembered or probe.NEW_ROOT}),
+                                  encoding='utf-8')
         settings = self.base / 'pc' / 'WashLog' / 'settings.json'
         settings.parent.mkdir(parents=True, exist_ok=True)
         if saved_folder is not None:
             settings.write_text(json.dumps({'folder': saved_folder, 'dept': '가공'}, ensure_ascii=False), encoding='utf-8')
+        elif settings.exists():
+            settings.unlink()                                     # 같은 시험에서 앞서 남긴 설정
         name = 'wash_log_embedded_' + uuid.uuid4().hex
         module = ModuleType(name)
         module.__file__ = str(ROOT / 'src/wash_log.py')
@@ -352,6 +465,21 @@ class CompanionStorageTests(Sandbox):
         self.assertEqual(module.DEFAULT_FOLDER, expected)
         self.assertEqual(module.DEFAULT_PARENT, probe.NEW_ROOT)
         self.assertEqual(saved, {'folder': expected, 'dept': '가공'})       # 다른 설정은 그대로
+
+    def test_wash_log_on_a_pc_that_used_the_earlier_server_moves_to_the_new_one(self):
+        probe = load('src/storage_location.py', 'storage_' + uuid.uuid4().hex)
+        before = probe.EARLIER_ROOTS[-1]
+        expected = os.path.join(probe.NEW_ROOT, '세척일보')
+        # 예전 서버의 폴더를 기억하던 PC(표기가 조금 달라도), 그 전 개인 폴더를 아직 기억하던 PC, 기억이 없는 PC
+        for saved_folder in (before + '\\세척일보', before.upper() + '\\세척일보\\',
+                             r'\\192.168.0.254\내부공유폴더\생산관리\일일 업무 보고\최지훈\세척일보', None):
+            for remembered in (before, probe.NEW_ROOT):           # 업데이트 직후의 PC, 새 위치로 기억이 바뀐 PC
+                module, saved, _probe = self.run_wash_log(True, saved_folder, remembered=remembered)
+                self.assertEqual(module.DEFAULT_FOLDER, expected)
+                self.assertEqual(module.DEFAULT_PARENT, probe.NEW_ROOT)
+                self.assertEqual(saved, None if saved_folder is None else {'folder': expected, 'dept': '가공'}, saved_folder)
+        module, saved, _probe = self.run_wash_log(True, r'D:\다른 폴더\세척일보', remembered=before)
+        self.assertEqual(saved, {'folder': r'D:\다른 폴더\세척일보', 'dept': '가공'})       # 직접 고른 폴더는 그대로
 
     def test_wash_log_folder_the_user_chose_is_left_alone(self):
         chosen = r'D:\다른 폴더\세척일보'

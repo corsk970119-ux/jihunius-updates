@@ -1,6 +1,10 @@
 """지후니우스 공유 저장 위치.
 
 2026-11-17: 개인 폴더(…\\최지훈)에 있던 공유 자료를 생산공유폴더(…\\지후니우스 저장)로 옮깁니다.
+2026-12-05: 생산공유폴더 서버가 바뀌어(srvc5352374b → 192.168.0.50) 자료를 새 서버의 같은 이름 폴더로 옮겼습니다
+            (옮기기 프로그램 tools/storage_relocate.py로 사용자가 옮긴 뒤 경로를 알려 줌). NEW_ROOT가 지금 쓰는 위치이고,
+            그 전에 옮겨 쓰던 위치는 EARLIER_ROOTS에 둡니다. 예전 위치를 기억하는 PC는 확인 없이 바로 지금 위치를 씁니다
+            (자료는 이미 옮겨져 있고, 예전 서버가 살아 있는 동안 거기에 계속 저장하면 안 되므로).
 
 - 옮기기 프로그램(tools/storage_move.py)이 자료를 복사·대조한 뒤 새 위치에 '옮김 완료' 표시 파일을 둡니다.
 - 그 표시를 네트워크로 확인하는 것은 메인 프로그램뿐입니다(시작할 때 한 번, 그 뒤 1분마다, 창을 멈추지 않게 따로).
@@ -15,7 +19,9 @@ import threading
 from pathlib import Path
 
 OLD_PARENT = r'\\192.168.0.254\내부공유폴더\생산관리\일일 업무 보고\최지훈'
-NEW_ROOT = r'\\srvc5352374b\생산공유폴더\지후니우스 저장'
+NEW_ROOT = r'\\192.168.0.50\생산공유폴더\지후니우스 저장'
+# 예전에 옮겨 쓰던 위치들(오래된 것부터). 서버가 또 바뀌면 그때의 NEW_ROOT를 여기 끝에 보태고 NEW_ROOT를 새 경로로 바꿉니다.
+EARLIER_ROOTS = (r'\\srvc5352374b\생산공유폴더\지후니우스 저장',)
 MARKER_NAME = '저장위치_옮김완료.json'
 READY_NAME = '준비된 PC'
 UPDATE_MARKER_NAME = '지후니우스_적용버전.json'
@@ -53,14 +59,17 @@ def state_path():
 
 
 def moved():
-    """이 PC가 새 위치로 넘어갔는지. PC에 기억된 것만 봅니다(네트워크 없음)."""
+    """이 PC가 새 위치로 넘어갔는지. PC에 기억된 것만 봅니다(네트워크 없음).
+
+    예전에 옮겨 쓰던 위치(EARLIER_ROOTS)를 기억하는 PC도 넘어간 것으로 봅니다: 그 자료는 지금 위치로 옮겨져 있습니다.
+    """
     try:
         with state_path().open('rb') as stream:
             value = json.loads(stream.read(65536).decode('utf-8'))
     except (OSError, ValueError):
         return False
     return (isinstance(value, dict) and value.get('version') == 1 and value.get('moved') is True
-            and value.get('root') == NEW_ROOT)
+            and (value.get('root') == NEW_ROOT or value.get('root') in EARLIER_ROOTS))
 
 
 def remember():
@@ -86,6 +95,18 @@ def folder(feature):
     if moved():
         return os.path.join(NEW_ROOT, NEW_NAMES[feature])
     return OLD_FOLDERS[feature]
+
+
+def previous_folder(feature):
+    """넘어간 PC가 바로 전에 쓰던 옮긴 위치의 그 기능 폴더(미저장 입력 이어받기용). 그런 위치가 없으면 None."""
+    if not EARLIER_ROOTS or not moved():
+        return None
+    return os.path.join(EARLIER_ROOTS[-1], NEW_NAMES[feature])
+
+
+def earlier_folders(feature):
+    """예전에 옮겨 쓰던 위치들의 그 기능 폴더(가장 최근 것부터). 이 PC가 기억해 둔 폴더가 그중 하나인지 볼 때 씁니다."""
+    return [os.path.join(place, NEW_NAMES[feature]) for place in reversed(EARLIER_ROOTS)]
 
 
 def update_marker():

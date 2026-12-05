@@ -267,7 +267,7 @@ class StorageMoveTests(unittest.TestCase):
         storage = load_source('src/storage_location.py', 'storage_' + uuid.uuid4().hex)
         self.assertEqual(mover.NEW_NAMES, storage.NEW_NAMES)
         self.assertEqual(mover.MARKER_NAME, storage.MARKER_NAME)
-        self.assertEqual(mover.NEW_ROOT, storage.NEW_ROOT)
+        self.assertEqual(mover.NEW_ROOT, storage.EARLIER_ROOTS[0])   # 이 도구가 옮겨 놓은 곳은 서버가 바뀌기 전의 위치
         self.assertEqual(mover.OLD_PARENT, storage.OLD_PARENT)
         window = PureWindowsPath
         self.assertEqual(window(storage.OLD_FOLDERS['handover']), window(mover.OLD_PARENT) / mover.HANDOVER_NAME)

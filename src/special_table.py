@@ -22,7 +22,8 @@ def previous_folder(current):
     """저장 위치를 옮긴 PC에서 예전 공유 폴더(미저장 입력 이어받기용). 아니면 None."""
     storage=_storage()
     if storage is None or not storage.moved():return None
-    previous=SHARED_FOLDER   # 옮기기 전 버전들이 쓰던 바로 그 폴더
+    earlier=storage.previous_folder('special')   # 서버가 바뀌기 전에 쓰던 옮긴 위치(2026-12-05)
+    previous=Path(earlier) if earlier else SHARED_FOLDER   # 그런 위치가 없으면 옮기기 전 버전들이 쓰던 바로 그 폴더(개인 폴더)
     same=os.path.normcase(str(previous.absolute()))==os.path.normcase(str(Path(current).absolute()))
     return None if same else previous
 BG, CELL, ALT, HEADER, LINE, TEXT, MUTED, BLUE = '#060b16','#0a1224','#182131','#15264a','#2c3c59','#e6edf5','#afb1b6','#2a66f2'

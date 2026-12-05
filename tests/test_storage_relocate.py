@@ -93,11 +93,13 @@ class Sandbox(unittest.TestCase):
         (old / tool.MARKER_NAME).write_text('{"version": 1, "moved": true, "from": "개인 폴더"}', encoding='utf-8')
         (old / tool.UPDATE_MARKER_NAME).write_text('{"schema": 1}', encoding='utf-8')
 
-    def product(self, root):
-        """그 경로를 저장 위치로 넣어 배포한 지후니우스(이 PC에서 처음 켠 것처럼)."""
-        self.state.unlink()
+    def product(self, root, new_pc=True):
+        """그 경로를 저장 위치로 넣어 배포한 지후니우스. new_pc: 지후니우스를 처음 켜는 PC(기억 파일 없음)."""
+        if new_pc:
+            self.state.unlink()
         module = load('src/storage_location.py', 'storage_' + uuid.uuid4().hex)
         module.NEW_ROOT = str(root)
+        module.EARLIER_ROOTS = (str(self.old),)
         return module
 
     def data(self):
@@ -124,7 +126,7 @@ class Sandbox(unittest.TestCase):
 class SharedShapeTests(unittest.TestCase):
     def test_names_match_the_program(self):
         product = load('src/storage_location.py', 'storage_' + uuid.uuid4().hex)
-        self.assertEqual(tool.FIRST_ROOT, product.NEW_ROOT)
+        self.assertEqual(tool.FIRST_ROOT, product.NEW_ROOT)            # '지금 위치' 칸에 처음 채워지는 경로
         for name in ('MARKER_NAME', 'READY_NAME', 'UPDATE_MARKER_NAME', 'NEW_NAMES'):
             self.assertEqual(getattr(tool, name), getattr(product, name), name)
 
@@ -271,6 +273,18 @@ class RelocateTests(Sandbox):
             self.assertEqual(Path(product.folder(feature)), self.new / name)
             self.assertTrue((self.new / name).is_dir(), name)
         self.assertFalse((self.new / product.READY_NAME).exists())
+
+    def test_a_pc_that_used_the_old_place_uses_the_new_one_as_soon_as_it_is_updated(self):
+        self.relocate()
+        state = self.state.read_bytes()                                        # 예전 위치를 기억하는 PC
+        product = self.product(self.new, new_pc=False)
+        with patch.object(product, 'marker_present', side_effect=AssertionError('network')):
+            self.assertTrue(product.moved())                                   # 확인 없이 바로 새 위치
+            self.assertTrue(product.startup_check('2026.12.05.1', wait=5))
+            for feature, name in product.NEW_NAMES.items():
+                self.assertEqual(Path(product.folder(feature)), self.new / name)
+            self.assertEqual(Path(product.previous_folder('protrusion')), self.old / '돌출량 표')
+        self.assertEqual(self.state.read_bytes(), state)
 
     def test_move_after_the_old_server_is_gone_uses_the_latest_backup(self):
         tool.backup(self.old, self.backups)
