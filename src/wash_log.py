@@ -36,14 +36,17 @@ def now():
 
 # ── 1차·2차 TC (사용자 요청 2026-12-04) ──────────────────────────────────────────────
 # 판마다 버튼 하나(투입 왼쪽)로 1차TC → 1차건조 → 2차TC → 2차건조를 차례로 넘깁니다. 과정마다 10분이고,
-# 10분이 끝나면 그 판이 빨강으로 깜빡이며 알림이 뜹니다. 판에 적힌 시작 시각으로 PC마다 따로 세므로
-# 세척일보를 켠 모든 PC에서 알림이 뜹니다("알람은 그냥 다뜨게해줘 어짜피 공유되는거니까").
+# 10분이 끝나면 그 판이 빨강으로 깜빡이며 알림이 뜹니다. 버튼 글자·남은 시간·판 색·깜빡임(현황)은 세척일보를 켠
+# 모든 PC에 같이 보이고, 알림창과 소리는 그 과정을 시작한(버튼을 누른) PC에만 뜹니다(사용자 요청 2026-12-07:
+# "현황은 양쪽pc공유하되 알람은 누른 pc에서만" — 2026-12-04에는 "알람은 그냥 다뜨게해줘"였던 것을 바꿈).
+# 그래서 과정을 시작할 때마다 누른 PC 이름을 'tc'에 함께 적습니다. PC 이름이 적히지 않은 과정(이 버전 전의
+# 프로그램이 시작한 것)은 어느 PC의 것인지 알 수 없으므로 전처럼 모든 PC에서 알립니다.
 # 버튼: 알람이 뜬 뒤에 누르면 다음 과정 시작, 10분이 가는 중에 한 번 더 누르면 그 과정이 끝납니다(취소가 아님 —
 # "취소 말고 한번 더 누르면 그과정이 끝나는걸로"). 2차건조까지 다 끝난 뒤에 한 번 더 누르면 TC 기록을 지웁니다
 # ("TC도 마지막에 다한다음에 한번 더 누르면 취소되게" — 투입·포장완료의 취소처럼 한 번 묻습니다). Ctrl+Z로도 되돌립니다.
 # 판 색은 일의 순서(TC세척 → 투입 → 포장완료)에서 뒤쪽 것이 먼저입니다: 포장완료 초록 > 투입 노랑 > TC 하늘·보라
 # ("TC세척 -> 투입 -> 포장완료 이 순서라 뒤에 순서면 그 순서 불이 들어와야함"). 10분 알람(빨강 깜빡임)은 투입한 판에도 뜹니다.
-# 판에는 'tc': {'step': 1~4, 'at': 시작 시각, 'end': 끝낸 시각(있을 때만)} 한 칸만 더 적습니다.
+# 판에는 'tc': {'step': 1~4, 'at': 시작 시각, 'pc': 시작한 PC 이름, 'end': 끝낸 시각(있을 때만)} 한 칸만 더 적습니다.
 # 이 칸을 모르는 예전 버전은 판을 통째로 읽고 쓰므로 지우지 않고 그대로 둡니다.
 TC_STEPS = ('1차TC', '1차건조', '2차TC', '2차건조')
 TC_SECONDS = 600
@@ -62,7 +65,7 @@ TC_NEXT_SECONDS = 7200
 TC_NEXT_GRACE = 600      # 2시간이 됐을 때 세척일보가 꺼져 있었으면, 10분 안에 켠 경우까지만 띄움
 
 def this_pc():
-    """이 PC의 이름. 1차TC를 누른 PC에만 2시간 알람을 띄우려고 판에 함께 적습니다."""
+    """이 PC의 이름. TC 과정을 시작한 PC에만 알람(10분 · 1차TC 2시간)을 띄우려고 판에 함께 적습니다."""
     try:
         import socket
         return socket.gethostname() or ''
@@ -676,6 +679,7 @@ def apply_op(data, op):
         elif op.get('end'): plate['tc'] = dict(plate['tc'], end=now())
         else:
             plate['tc'] = {'step': int(op['step']), 'at': now()}
+            if op.get('pc'): plate['tc']['pc'] = str(op['pc'])     # 이 과정을 시작한 PC: 10분 알림창·소리가 뜰 곳
             if plate['tc']['step'] == 1:     # 1차TC를 누른 시각과 PC: 2시간 뒤 '판 추가 투입' 알람의 기준
                 plate['tc_first'] = {'at': plate['tc']['at'], 'pc': str(op.get('pc') or '')}
     elif kind == 'delete':
@@ -1925,10 +1929,12 @@ class App(tk.Tk):
             op['clear']=True
         elif kind=='run' or (kind=='alarm' and step==4):op['end']=True    # 가는 중에 한 번 더 · 2차건조 알람 뒤: 끝
         else:op['step']=1 if kind=='idle' else step+1                    # 시작 · 알람 뒤 · 끝낸 뒤: 다음 과정 시작
-        if op.get('step')==1:op['pc']=self.tc_pc                         # 1차TC를 누른 PC(2시간 뒤 알람이 뜰 곳)
+        if 'step' in op:op['pc']=self.tc_pc                              # 이 과정을 시작한 PC(10분 알람 · 1차TC는 2시간 뒤 알람도 여기에만)
         if self.send(op):self.tc_pressed[p['id']]=pressed
     def tick_tc(self):
-        """반 초마다: 남은 시간을 고쳐 쓰고, 10분이 끝난 판을 깜빡이고, 방금 끝난 판은 알림창과 소리로 알립니다."""
+        """반 초마다: 남은 시간을 고쳐 쓰고, 10분이 끝난 판을 깜빡이고, 방금 끝난 판은 알림창과 소리로 알립니다.
+
+        깜빡임은 모든 PC에서, 알림창과 소리는 그 과정을 시작한 PC에서만(시작한 PC가 적혀 있지 않으면 전처럼 모든 PC에서)."""
         if self.closing:return
         try:
             self.tc_flash=not self.tc_flash
@@ -1942,7 +1948,8 @@ class App(tk.Tk):
                     mark=(p['id'],step,p['tc'].get('at'))
                     if mark not in self.tc_alerted:
                         self.tc_alerted.add(mark)
-                        if -left<=TC_FRESH_SECONDS:due.append(tc_alarm_text(p,step))
+                        starter=p['tc'].get('pc')
+                        if (not starter or starter==self.tc_pc) and -left<=TC_FRESH_SECONDS:due.append(tc_alarm_text(p,step))
             if due:self.show_tc_alarm(due)
             self.check_tc_next(moment)
         finally:

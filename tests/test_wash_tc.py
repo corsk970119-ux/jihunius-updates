@@ -8,7 +8,8 @@
 - 2차건조까지 다 끝난 뒤 한 번 더 누르면 TC 기록을 지움(한 번 물음).
 - 1차TC를 누르고 2시간이 지나면, 누른 그 PC의 화면 가운데에 "판 투입 2시간 경과 · 판 추가 투입 요망" 팝업.
   다음 판을 넣을 때를 알리는 것이라 그 판의 투입·포장완료와는 상관없고, 색·깜빡임·10분 알람은 그대로.
-- 알림은 판에 적힌 시작 시각으로 PC마다 세므로 세척일보를 켠 모든 PC에서 뜸.
+- 현황(버튼 글자·남은 시간·판 색·깜빡임)은 세척일보를 켠 모든 PC에 같이 보이고, 10분 알림창·소리는 그 과정을
+  시작한(버튼을 누른) PC에만 뜸(사용자 요청 2026-12-07: "현황은 양쪽pc공유하되 알람은 누른 pc에서만").
 """
 import copy
 import importlib.util
@@ -137,20 +138,26 @@ class StageTests(unittest.TestCase):
         data = self.day(target, other); untouched = copy.deepcopy(other)
         with patch.object(self.m, 'now', return_value='T1'):
             self.send(data, plate=target['id'], old=None, step=1, pc='CNC-1')
-        self.assertEqual(target['tc'], {'step': 1, 'at': 'T1'})
+        self.assertEqual(target['tc'], {'step': 1, 'at': 'T1', 'pc': 'CNC-1'})                       # 과정을 시작한 PC: 10분 알람이 뜰 곳
         self.assertEqual(target['tc_first'], {'at': 'T1', 'pc': 'CNC-1'})                            # 2시간 알람의 기준: 누른 시각과 PC
+        with self.assertRaises(self.m.ConflictError):                                                # PC 이름을 뺀 값은 본 값이 아님
+            self.send(data, plate=target['id'], old={'step': 1, 'at': 'T1'}, end=True)
         with patch.object(self.m, 'now', return_value='T2'):
-            self.send(data, plate=target['id'], old={'step': 1, 'at': 'T1'}, end=True)               # 가는 중에 한 번 더: 끝
-        self.assertEqual(target['tc'], {'step': 1, 'at': 'T1', 'end': 'T2'})
+            self.send(data, plate=target['id'], old={'step': 1, 'at': 'T1', 'pc': 'CNC-1'}, end=True)  # 가는 중에 한 번 더: 끝
+        self.assertEqual(target['tc'], {'step': 1, 'at': 'T1', 'pc': 'CNC-1', 'end': 'T2'})          # 끝내도 시작한 PC는 그대로
+        ended = dict(target['tc'])
         with patch.object(self.m, 'now', return_value='T3'):
-            self.send(data, plate=target['id'], old={'step': 1, 'at': 'T1', 'end': 'T2'}, step=2)    # 다음 과정 시작
-        self.assertEqual(target['tc'], {'step': 2, 'at': 'T3'})
-        self.assertEqual(target['tc_first'], {'at': 'T1', 'pc': 'CNC-1'})                            # 과정이 넘어가도 처음 시각은 그대로
+            self.send(data, plate=target['id'], old=ended, step=2, pc='CNC-2')                       # 다음 과정은 다른 PC에서 시작
+        self.assertEqual(target['tc'], {'step': 2, 'at': 'T3', 'pc': 'CNC-2'})                       # 그 과정의 알람은 그 PC에
+        self.assertEqual(target['tc_first'], {'at': 'T1', 'pc': 'CNC-1'})                            # 과정이 넘어가도 처음 시각·PC는 그대로
         with self.assertRaises(self.m.ConflictError):                                                # 다른 PC가 먼저 누름
-            self.send(data, plate=target['id'], old={'step': 1, 'at': 'T1', 'end': 'T2'}, step=2)
+            self.send(data, plate=target['id'], old=ended, step=2, pc='CNC-1')
         with self.assertRaises(self.m.ConflictError):
             self.send(data, plate=target['id'], old=None, step=1)
-        self.assertEqual(target['tc'], {'step': 2, 'at': 'T3'})
+        self.assertEqual(target['tc'], {'step': 2, 'at': 'T3', 'pc': 'CNC-2'})
+        with patch.object(self.m, 'now', return_value='T4'):
+            self.send(data, plate=target['id'], old=dict(target['tc']), step=3)                      # 예전 버전이 시작한 과정: PC 이름 없음
+        self.assertEqual(target['tc'], {'step': 3, 'at': 'T4'})
         self.assertEqual((other, target['put'], target['cells'], target.get('washed')),
                          (untouched, target['put'], ['업체1', '', ''], None))                         # 다른 판·다른 칸은 그대로
         with self.assertRaises(RuntimeError):                                                        # 다른 PC에서 지운 판
@@ -336,9 +343,10 @@ class ScreenTests(unittest.TestCase):
             value['tc'] = {'step': step, 'at': ago(605)}; app.render(); app.update()                 # 10분이 지남
             self.assertEqual(self.look(app, value)['button'], name)                                  # 다음에 시작할 과정
             self.press(app, value)
-            self.assertEqual({k: self.sent[-1].get(k) for k in ('kind', 'step', 'end', 'pc')}, {'kind': 'tc', 'step': step + 1, 'end': None, 'pc': None})
+            self.assertEqual({k: self.sent[-1].get(k) for k in ('kind', 'step', 'end', 'pc')},
+                             {'kind': 'tc', 'step': step + 1, 'end': None, 'pc': app.tc_pc})         # 과정마다 누른 PC를 함께 보냄
             self.assertEqual(self.sent[-1]['old']['step'], step)
-            self.assertEqual((value['tc']['step'], 'end' in value['tc']), (step + 1, False))
+            self.assertEqual((value['tc']['step'], 'end' in value['tc'], value['tc']['pc']), (step + 1, False, app.tc_pc))
             self.assertIn(self.look(app, value)['button'], [('TC ' if step == 2 else '건조 ') + clock for clock in ('10:00', '09:59')])
             self.assertTrue(self.painted(app, value, PURPLE if step >= 2 else SKY))                  # 1차는 하늘, 2차는 보라
         value['tc'] = {'step': 4, 'at': ago(605)}; app.render(); app.update()
@@ -457,6 +465,46 @@ class ScreenTests(unittest.TestCase):
             self.assertFalse(toast.winfo_exists())                                                   # 앞의 알림창은 새 것으로 바뀜
             app.dismiss_tc_alarm(); app.update()
             self.assertIsNone(app.tc_toast)
+
+    def test_ten_minute_alert_pops_only_on_the_pc_that_started_the_step_while_every_pc_blinks(self):
+        # 사용자 요청 2026-12-07: "현황은 양쪽pc공유하되 알람은 누른 pc에서만 뜨는게".
+        here = self.m.this_pc()
+        self.assertTrue(here)
+        mine, theirs, legacy, handed_over = (plate(1, tc={'step': 1, 'at': ago(600), 'pc': here}),
+                                             plate(2, tc={'step': 2, 'at': ago(601), 'pc': here + '-다른PC'}),
+                                             plate(3, tc={'step': 3, 'at': ago(602)}),                   # 이 버전 전의 프로그램이 시작한 과정
+                                             plate(4, tc={'step': 1, 'at': ago(603), 'pc': here + '-다른PC'}))
+        app = self.launch(mine, theirs, legacy, handed_over)
+        with patch.object(app, 'show_tc_alarm', wraps=app.show_tc_alarm) as show:
+            app.tc_flash = False; app.tick_tc(); app.update()
+            self.assertEqual([[line[0] for line in call.args[0]] for call in show.call_args_list],
+                             [['1번 판 · 1차TC 10분 끝', '3번 판 · 2차TC 10분 끝']])                   # 이 PC가 시작한 것 · 누가 시작했는지 모르는 것만
+            self.assertEqual(self.sound.call_count, 1)
+            for value in (mine, theirs, legacy, handed_over):                                        # 현황(깜빡임·다음 과정 이름)은 모두 같이 보임
+                self.assertTrue(self.painted(app, value, RED), value['number'])
+            self.assertEqual([self.look(app, value)['button'] for value in (mine, theirs, legacy, handed_over)],
+                             ['1차건조', '2차TC', '2차건조', '1차건조'])
+            for _ in range(4):
+                app.tick_tc()
+            self.assertEqual((show.call_count, self.sound.call_count), (1, 1))                       # 다른 PC의 것은 나중에도 뜨지 않음
+            self.press(app, handed_over)                                                             # 다른 PC가 시작한 판의 다음 과정을 이 PC에서 누름
+            self.assertEqual(handed_over['tc'], {'step': 2, 'at': handed_over['tc']['at'], 'pc': here})
+            handed_over['tc'] = dict(handed_over['tc'], at=ago(600)); app.render()
+            app.tick_tc(); app.update()
+            self.assertEqual((show.call_count, self.sound.call_count), (2, 2))                       # 그 과정의 알람은 이 PC에 뜸
+            self.assertEqual(show.call_args.args[0][0][0], '4번 판 · 1차건조 10분 끝')
+        with patch.object(self.m, 'this_pc', return_value=''):                                       # 이 PC의 이름을 알 수 없을 때
+            nameless = self.launch(plate(5, tc={'step': 1, 'at': ago(600), 'pc': here}), plate(6), settings={})
+        self.assertEqual(nameless.tc_pc, '')
+        before = self.sound.call_count
+        nameless.tc_flash = False; nameless.tick_tc(); nameless.update()
+        self.assertEqual((nameless.tc_toast, self.sound.call_count), (None, before))                 # 다른 PC가 시작한 것은 뜨지 않음
+        unnamed = nameless.data['days'][nameless.day]['plates'][1]
+        self.press(nameless, unnamed)                                                                # 이름 없는 PC가 시작하면 PC 이름을 적지 못함
+        self.assertEqual(unnamed['tc'], {'step': 1, 'at': unnamed['tc']['at']})
+        unnamed['tc'] = dict(unnamed['tc'], at=ago(600)); nameless.render()
+        nameless.tick_tc(); nameless.update()
+        self.assertEqual(self.sound.call_count, before + 1)                                          # 그런 과정은 전처럼 모든 PC에서 알림(놓치지 않게)
 
     def test_alert_window_closes_by_itself_or_on_click_and_failure_keeps_the_blink(self):
         value = plate(9, tc={'step': 1, 'at': ago(600)})
