@@ -8,29 +8,55 @@ import zlib
 ROOT = Path(__file__).resolve().parents[1]
 
 
-# 세척일보(wash_log.py)는 기준본과 같아야 하므로 본문은 건드리지 않고, 저장 위치를 옮긴 PC에서만
-# 기본 폴더 이름을 새 위치로 바꿔 답니다. 이 PC가 기억하던 폴더가 예전 기본 폴더(개인 폴더, 또는 서버가 바뀌기 전에
-# 옮겨 쓰던 위치의 폴더)면 그것도 새 폴더로 고칩니다(사용자가 직접 고른 다른 폴더는 그대로 둡니다).
+# 세척일보(wash_log.py)는 기준본과 같아야 하므로 본문은 건드리지 않고 여기서 덧댑니다.
+# - 저장 위치를 옮긴 PC에서는 기본 폴더 이름을 새 위치로 바꿔 답니다.
+# - 세척일보는 지후니우스 기본 경로만 씁니다(사용자 요청 2026-12-07: "지후니우스 기본 경로로만 사용하게").
+#   PC마다 폴더를 고를 수 있던 때, 서버를 옮긴 뒤 PC마다 다른 폴더(한 단계 안쪽 폴더 등)가 잡혀 그 안에 일보가 따로 생기고
+#   한 PC에서 적은 것이 다른 PC에서 보이지 않았습니다. 그래서 이 PC가 기억하던 폴더가 무엇이든 기본 폴더로 고치고,
+#   연결은 늘 기본 폴더로만 하며, 경로설정의 폴더 고르기 단추(폴더 선택 · 연결 / 이 PC에 적용)는 감춥니다.
+#   다른 폴더에 적어 둔 일보는 그 폴더에 그대로 남습니다(옮기지도 지우지도 않음).
 WASH_LOG_STORAGE = '''
 if _storage_module.moved():
-    _storage_old_defaults = [DEFAULT_FOLDER] + list(_storage_module.earlier_folders('wash'))
     DEFAULT_PARENT = _storage_module.NEW_ROOT
     DEFAULT_FOLDER = _storage_module.folder('wash')
-    def _storage_redirect_saved_folder():
-        import ntpath   # 공유 폴더 경로는 늘 Windows 표기입니다.
-        try:
-            saved = json.loads(CONFIG_FILE.read_text(encoding='utf-8'))
-        except (OSError, ValueError):
-            return
-        current = saved.get('folder') if isinstance(saved, dict) else None
-        plain = lambda text: ntpath.normcase(ntpath.normpath(text.strip()))
-        if isinstance(current, str) and plain(current) in [plain(text) for text in _storage_old_defaults]:
-            saved['folder'] = DEFAULT_FOLDER
-            atomic_json(CONFIG_FILE, saved)
+def _storage_forget_other_folder():
     try:
-        _storage_redirect_saved_folder()
-    except Exception:
-        pass
+        saved = json.loads(CONFIG_FILE.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return
+    if isinstance(saved, dict) and 'folder' in saved and saved['folder'] != DEFAULT_FOLDER:
+        saved['folder'] = DEFAULT_FOLDER
+        atomic_json(CONFIG_FILE, saved)
+try:
+    _storage_forget_other_folder()
+except Exception:
+    pass
+def _storage_default_folder_only():
+    original_init, original_connect = App.__init__, App.connect
+    hidden = ('폴더 선택', '연결 / 이 PC에 적용')
+    stale = ('테스트 폴더', '전용 데이터 파일', 'PC별 경로 설정')
+    def connect(self, folder):
+        return original_connect(self, DEFAULT_FOLDER)
+    def __init__(self, *args, **kwargs):
+        original_init(self, *args, **kwargs)
+        if 'folder' in self.cfg:
+            self.cfg['folder'] = DEFAULT_FOLDER
+        self.pathvar.set(DEFAULT_FOLDER)
+        for widget in self.settings.winfo_children():
+            if isinstance(widget, tk.Entry):
+                widget.configure(state='readonly')
+            elif isinstance(widget, tk.Label) and not str(widget.cget('textvariable')):
+                text = str(widget.cget('text'))
+                if text.startswith('각 PC에서 같은 실제 폴더'):
+                    widget.configure(text='모든 PC가 지후니우스 기본 경로를 씁니다. 다른 폴더는 고를 수 없습니다.')
+                elif any(word in text for word in stale):
+                    widget.configure(text='\\n'.join(line for line in text.split('\\n')
+                                                    if not any(word in line for word in stale)))
+            for button in widget.winfo_children():
+                if isinstance(button, RoundedButton) and button.options.get('text') in hidden:
+                    button.pack_forget()
+    App.connect, App.__init__ = connect, __init__
+_storage_default_folder_only()
 '''
 
 

@@ -479,13 +479,77 @@ class CompanionStorageTests(Sandbox):
                 self.assertEqual(module.DEFAULT_PARENT, probe.NEW_ROOT)
                 self.assertEqual(saved, None if saved_folder is None else {'folder': expected, 'dept': '가공'}, saved_folder)
         module, saved, _probe = self.run_wash_log(True, r'D:\다른 폴더\세척일보', remembered=before)
-        self.assertEqual(saved, {'folder': r'D:\다른 폴더\세척일보', 'dept': '가공'})       # 직접 고른 폴더는 그대로
+        self.assertEqual(saved, {'folder': expected, 'dept': '가공'})       # 직접 고른 폴더도 기본 폴더로(2026-12-07)
 
-    def test_wash_log_folder_the_user_chose_is_left_alone(self):
-        chosen = r'D:\다른 폴더\세척일보'
-        module, saved, probe = self.run_wash_log(True, chosen)
-        self.assertEqual(module.DEFAULT_FOLDER, os.path.join(probe.NEW_ROOT, '세척일보'))
-        self.assertEqual(saved, {'folder': chosen, 'dept': '가공'})
+    def test_wash_log_uses_only_the_default_folder_whatever_the_pc_remembered(self):
+        # 사용자 요청 2026-12-07 "지후니우스 기본 경로로만 사용하게": 서버를 옮긴 뒤 PC마다 다른 폴더(드라이브 문자로 고른 폴더,
+        # 한 단계 안쪽 폴더)가 잡혀 한 PC에서 적은 것이 다른 PC에서 보이지 않았다.
+        probe = load('src/storage_location.py', 'storage_' + uuid.uuid4().hex)
+        expected = os.path.join(probe.NEW_ROOT, '세척일보')
+        for chosen in (r'D:\다른 폴더\세척일보', r'X:\지후니우스 저장\세척일보', r'Y:\세척일보\세척일보',
+                       expected + '\\세척일보', 'X:/지후니우스 저장/세척일보'):
+            module, saved, _probe = self.run_wash_log(True, chosen)
+            self.assertEqual(module.DEFAULT_FOLDER, expected)
+            self.assertEqual(saved, {'folder': expected, 'dept': '가공'}, chosen)      # 다른 설정은 그대로
+
+    def test_wash_log_on_a_pc_before_the_move_also_uses_only_its_default_folder(self):
+        old_default = r'\\192.168.0.254\내부공유폴더\생산관리\일일 업무 보고\최지훈\세척일보'
+        module, saved, _probe = self.run_wash_log(False, r'X:\세척일보')
+        self.assertEqual(module.DEFAULT_FOLDER, old_default)
+        self.assertEqual(saved, {'folder': old_default, 'dept': '가공'})
+
+    def wash_log_window(self, saved_folder):
+        """배포본의 세척일보 창을 실제로 엽니다. 공유폴더에는 가지 않게 연결 요청만 받아 적습니다."""
+        import tkinter as tk
+        try:
+            first = tk.Tk(); first.destroy()
+        except tk.TclError as error:
+            self.skipTest(str(error))
+        module, _saved, probe = self.run_wash_log(True, saved_folder)
+        requests = []
+        with patch.object(module.App, 'worker', lambda app: None), \
+                patch.object(module, 'CompanionUpdateBridge', lambda app, adapter: None), \
+                patch.object(module.App, 'check_delay', lambda app: None):
+            app = module.App()
+        self.addCleanup(lambda: (app.stop.set(), app.destroy()))
+        app.jobs.put = requests.append
+        return module, app, requests, os.path.join(probe.NEW_ROOT, '세척일보')
+
+    def test_wash_log_window_connects_only_to_the_default_folder(self):
+        module, app, requests, expected = self.wash_log_window(r'Y:\세척일보\세척일보')
+        self.assertEqual(app.pathvar.get(), expected)
+        app.connect(r'Y:\세척일보\세척일보')                       # 켤 때·재연결·예전 단추 어느 길로 와도
+        self.assertEqual([(kind, folder) for kind, folder, _day in requests], [('connect', expected)])
+        app.busy = 0; app.connecting = False; del requests[:]
+        app.pathvar.set(r'D:\다른 폴더'); app.reconnect()
+        self.assertEqual([(kind, folder) for kind, folder, _day in requests], [('connect', expected)])
+        app.busy = 0; app.connecting = False; del requests[:]
+        app.use_default()
+        self.assertEqual([(kind, folder) for kind, folder, _day in requests], [('connect', expected)])
+
+    def test_wash_log_settings_page_no_longer_offers_another_folder(self):
+        import tkinter as tk
+        module, app, _requests, expected = self.wash_log_window(None)
+        app.show_page('settings'); app.update()
+        shown, hidden, entries, texts = [], [], [], []
+        for widget in app.settings.winfo_children():
+            if isinstance(widget, tk.Entry):
+                entries.append(widget)
+            elif isinstance(widget, tk.Label):
+                texts.append(str(widget.cget('text')))
+            for button in widget.winfo_children():
+                if isinstance(button, module.RoundedButton):
+                    (shown if button.winfo_manager() else hidden).append(button.options['text'])
+        self.assertEqual(shown, ['지후니우스 기본 경로', '삭제 내역 / 복구'])
+        self.assertEqual(hidden, ['폴더 선택', '연결 / 이 PC에 적용'])
+        self.assertEqual([str(entry.cget('state')) for entry in entries], ['readonly'])
+        self.assertEqual(entries[0].get(), expected)
+        joined = '\n'.join(texts)
+        self.assertIn('모든 PC가 지후니우스 기본 경로를 씁니다', joined)
+        for gone in ('드라이브 문자', '테스트 폴더', 'PC별 경로 설정'):
+            self.assertNotIn(gone, joined)
+        for kept in ('데이터 ID가 같으면 같은 일보', '삭제 복구는 현재 선택한 날짜 기준', '날짜 삭제와 백업 정리'):
+            self.assertIn(kept, joined)
 
     def test_wash_log_without_saved_settings_just_uses_the_new_default(self):
         module, saved, probe = self.run_wash_log(True, None)
