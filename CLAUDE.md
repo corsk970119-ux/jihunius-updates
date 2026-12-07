@@ -9,6 +9,12 @@
 - 배포를 마치면 Google Drive `일 → CNC 스크립트` 폴더(ID `1KP9uERp5XFxvIoSTfcSrsOmURweAGPL7`)의 `지후니우스.exe`를 방금 배포한 버전으로 바꾼다. 사용자는 2026-11-26부터 이 exe(아이콘 하나짜리 실행 파일)로만 쓴다 — ".pyw는 지워도 ㄱㅊ을듯 이제 .exe 이걸로만 쓰면 될듯". `python tools/build_launcher.py --app dist/지후니우스.pyw`로 만들어(mingw-w64 필요: `apt-get install gcc-mingw-w64-x86-64`) 새 파일을 올리고 설명에 안에 든 버전을 적은 뒤 이전 exe를 휴지통으로 옮겨, 폴더에는 최신 exe 하나만 둔다(커넥터가 본문을 덮어쓰지 못하므로). `.pyw`는 드라이브에 올리지 않는다. exe를 만들 수 없으면 이전 exe를 그대로 두고 그 사실을 사용자에게 알린다(안에 든 프로그램이 스스로 업데이트하므로 쓰는 데는 지장이 없다). 드라이브에 연결할 수 없으면 그 사실을 사용자에게 알린다. exe는 저장소에 올리지 않는다(`build/`).
 - 커밋 전: `python tools/build_app.py --check` 와 `python tools/run_tests.py`(전체 테스트를 파일 단위로 나눠 동시에 돌림, 약 1분. Linux의 가상 화면은 알아서 띄움). 작은 수정은 `python tools/run_tests.py <이름 일부>`로 관련 파일만 먼저 본다. 전체 테스트는 배포 한 번에 한 번이면 된다(배포본을 만든 뒤에는 `build_app.py --check`만). 한 줄로 돌리는 예전 방법 `python -m unittest discover -s tests -p 'test_*.py'`(Linux는 `xvfb-run -a -s "-screen 0 3840x1200x24"`)도 그대로 된다.
 - 회사 PC는 Windows + Python 3.8 이상이다. 3.9 이상 전용 문법·외부 패키지를 쓰지 않는다.
+- **공유폴더는 시놀로지 NAS다**(`\\192.168.0.50\생산공유폴더`, 2026-12-05부터. Windows 서버가 아니다). NAS는 임시 파일을 만들어 바꿔 넣은(`os.replace`) 파일을, 그 파일을 열어 본 다른 PC가 예전 내용으로 계속 읽게 둔다. 2026-12-07에 "연결됨인데 한 PC의 저장이 다른 PC에 안 보이고 서로 덮어쓰는" 고장으로 겪었다(사용자: "앞으로 나스 서버인거 고려해서 작업할 수 있게"). 공유폴더의 파일을 다루는 코드를 만들거나 고칠 때:
+  - 바꿔 넣기는 `os.replace`로만 한다. 본체와 보조창에는 `storage_location.install_fresh_replace()`가 그 앞에 '놓게 하기'(`release_other_readers`: 혼자 쓰기로 열었다 바로 닫음)를 걸어 둔다. `Path.replace`·`os.rename`·`shutil.move`로 바꿔 넣으면 그것이 걸리지 않는다(Python 3.8의 `Path.replace`는 걸기 전의 함수를 쓴다).
+  - `python -c` 도우미처럼 **따로 띄우는 프로세스**에는 걸리지 않는다. 그 안에서 직접 한다(예: `material_sync._DISCOVERY_RELEASE`).
+  - 읽기와 쓰기를 같은 잠금 아래 둔다. 잠금 없이 되풀이해 읽는 파일이면 읽기 전에도 놓는다(세척일보: `tools/embed_companions.py`의 `_storage_fresh_reads`).
+  - 경로는 `\\192.168.0.50\…` 꼴로만 적는다. PC마다 네트워크 드라이브 문자(X:·Y:)가 달라 문자로 적은 경로는 다른 PC에서 다른 곳이 된다.
+  - 여기(Linux 임시 폴더)의 테스트는 NAS의 이 동작을 재현하지 못해 늘 통과한다. 공유 파일을 다루는 변경은 "한 PC에서 저장한 것이 다른 PC에 바로 보이는지"를 현장에서 확인받을 것으로 `docs/HANDOFF.md`에 적는다. 서버를 재 봐야 하면 `tools/server_probe.py`를 보낸다.
 - 소재 사용량 조사는 대표 보고 자료다. 집계·동기화 코드는 정확도 우선, 변경 시 관련 회귀 테스트를 넓힌다.
 - 실적 DB, 연결 인증 값, 오류 원문은 저장소에 올리지 않는다.
 - **기록은 의미 있는 것만 남긴다**(사용자 요청 2026-12-03: "앞으로는 의미있는 기록만 남길 수 있게"). `docs/HANDOFF.md`는 다음에 이어받는 데 필요한 것만 담고 **두 쪽(100줄쯤)을 넘기지 않는다**.
