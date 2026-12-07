@@ -605,17 +605,14 @@ class ScreenTests(unittest.TestCase):
         self.assertEqual(self.sound.call_count, 1)                                                   # 같이 2시간이 된 판은 한 팝업, 소리 한 번
         self.assertTrue(self.painted(app, put, YELLOW) and self.painted(app, packed, GREEN))         # 색은 그대로
 
-    def test_popup_only_on_the_pc_that_pressed_and_not_for_cancelled_or_stale_ones(self):
-        other_pc, cancelled, unreadable, old, late, no_name = (
-            plate(1, tc={'step': 4, 'at': ago(5000), 'end': ago(4000)}), plate(2), plate(3, tc={'step': 1, 'at': ago(100)}),
-            plate(4, tc={'step': 4, 'at': ago(5000), 'end': ago(4000)}), plate(5, tc={'step': 4, 'at': ago(9000), 'end': ago(8000)}),
-            plate(6, tc={'step': 4, 'at': ago(5000), 'end': ago(4000)}))
-        app = self.launch(other_pc, cancelled, unreadable, old, late, no_name)
-        other_pc['tc_first'] = self.first(app, 7300, pc=app.tc_pc + '-다른PC')                        # 다른 PC에서 누른 판
+    def test_popup_on_every_pc_but_not_for_cancelled_or_stale_ones(self):
+        cancelled, unreadable, old, late = (
+            plate(2), plate(3, tc={'step': 1, 'at': ago(100)}),
+            plate(4, tc={'step': 4, 'at': ago(5000), 'end': ago(4000)}), plate(5, tc={'step': 4, 'at': ago(9000), 'end': ago(8000)}))
+        app = self.launch(cancelled, unreadable, old, late)
         cancelled['tc_first'] = self.first(app, 7300)                                                # TC가 없는 판(취소됨)
         unreadable['tc_first'] = {'at': '어제', 'pc': app.tc_pc}                                      # 시각을 읽을 수 없음
         late['tc_first'] = self.first(app, 7200 + 601)                                               # 꺼져 있다가 한참 뒤에 켬
-        no_name['tc_first'] = self.first(app, 7300, pc='')                                           # PC 이름 없이 적힌 것
         app.render()
         for _ in range(3):
             app.tick_tc()
@@ -624,12 +621,22 @@ class ScreenTests(unittest.TestCase):
         old['tc_first'] = self.first(app, 7200 + 599); app.render()                                  # 10분 안에 켠 경우는 띄움
         app.tick_tc(); app.update()
         self.assertEqual([w.split(' · ')[0] for w in self.popup_words(app)[3:]], ['4번 판'])
-        with patch.object(self.m, 'this_pc', return_value=''):                                       # 이 PC의 이름을 알 수 없으면 띄우지 않음
+        app.close_tc_next()
+        other_pc, no_name = (plate(1, tc={'step': 4, 'at': ago(5000), 'end': ago(4000)}),
+                             plate(6, tc={'step': 4, 'at': ago(5000), 'end': ago(4000)}))
+        another = self.launch(other_pc, no_name)
+        other_pc['tc_first'] = self.first(another, 7300, pc=another.tc_pc + '-다른PC')               # 다른 PC에서 누른 판도 뜸
+        no_name['tc_first'] = self.first(another, 7300, pc='')                                       # PC 이름 없이 적힌 것도 뜸
+        another.render(); another.tick_tc(); another.update()
+        self.assertEqual([w.split(' · ')[0] for w in self.popup_words(another)[3:]], ['1번 판', '6번 판'])
+        another.close_tc_next()
+        with patch.object(self.m, 'this_pc', return_value=''):                                       # 이 PC의 이름을 알 수 없어도 뜸
             nameless = self.launch(plate(7, tc={'step': 1, 'at': ago(50)}), settings={})
         self.assertEqual(nameless.tc_pc, '')
         value = nameless.data['days'][nameless.day]['plates'][0]
-        value['tc_first'] = {'at': ago(7300), 'pc': ''}; nameless.render(); nameless.tick_tc()
-        self.assertIsNone(nameless.tc_next_window)
+        value['tc_first'] = {'at': ago(7300), 'pc': 'CNC-1'}; nameless.render(); nameless.tick_tc(); nameless.update()
+        self.assertEqual([w.split(' · ')[0] for w in self.popup_words(nameless)[3:]], ['7번 판'])
+        nameless.close_tc_next()
 
     def test_waiting_popups_survive_a_look_at_another_date_and_add_lines_until_confirmed(self):
         first, second = plate(1, tc={'step': 1, 'at': ago(60)}), plate(2, tc={'step': 1, 'at': ago(30)})

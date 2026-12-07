@@ -54,15 +54,16 @@ TC_FRESH_SECONDS = 60    # 끝난 지 이보다 오래된 것은 깜빡이기만
 TC_TOAST_MS = 10000      # 알림창이 떠 있는 시간. 판의 깜빡임은 버튼을 누를 때까지 계속됩니다.
 TC_TOAST_RAISE = 100     # 메인 창의 머신 알림(같은 구석)과 겹치지 않게 그만큼 위에 띄움
 # 판 추가 투입 알람(사용자 요청 2026-12-04: "1차TC 시간에서 2시간 딱 지나면 판 추가로 넣으라고 팝업 알람"):
-# 1차TC를 누르고 2시간이 지나면 그 1차TC를 누른 PC의 화면 가운데에 "판 투입 2시간 경과 · 판 추가 투입 요망" 팝업이 뜹니다.
+# 1차TC를 누르고 2시간이 지나면 세척일보를 켠 모든 PC의 화면 가운데에 "판 투입 2시간 경과 · 판 추가 투입 요망" 팝업이 뜹니다
+# (처음에는 누른 PC에만 띄웠다가 사용자 요청 2026-12-07로 모든 PC: "그냥 모든PC 공통으로 다 보이게 하는게 나을듯").
 # 다음 판을 넣을 때를 알리는 것이라 그 판의 투입·포장완료와는 상관없고, 판 색·깜빡임·10분 알람은 건드리지 않습니다
-# ("깜빡임이런건 하나도 건드리지말고"). 판에는 'tc_first': {'at': 1차TC를 누른 시각, 'pc': 누른 PC 이름}을 따로 적습니다
+# ("깜빡임이런건 하나도 건드리지말고"). 판에는 'tc_first': {'at': 1차TC를 누른 시각, 'pc': 누른 PC 이름}을 따로 적습니다(PC 이름은 기록용)
 # ('tc'는 과정이 넘어갈 때마다 시작 시각이 바뀌므로). TC를 취소하면 같이 지웁니다.
 TC_NEXT_SECONDS = 7200
 TC_NEXT_GRACE = 600      # 2시간이 됐을 때 세척일보가 꺼져 있었으면, 10분 안에 켠 경우까지만 띄움
 
 def this_pc():
-    """이 PC의 이름. 1차TC를 누른 PC에만 2시간 알람을 띄우려고 판에 함께 적습니다."""
+    """이 PC의 이름. 1차TC를 누른 PC를 판에 함께 적어 둡니다(기록용, 2시간 알람은 모든 PC에 뜸)."""
     try:
         import socket
         return socket.gethostname() or ''
@@ -1925,7 +1926,7 @@ class App(tk.Tk):
             op['clear']=True
         elif kind=='run' or (kind=='alarm' and step==4):op['end']=True    # 가는 중에 한 번 더 · 2차건조 알람 뒤: 끝
         else:op['step']=1 if kind=='idle' else step+1                    # 시작 · 알람 뒤 · 끝낸 뒤: 다음 과정 시작
-        if op.get('step')==1:op['pc']=self.tc_pc                         # 1차TC를 누른 PC(2시간 뒤 알람이 뜰 곳)
+        if op.get('step')==1:op['pc']=self.tc_pc                         # 1차TC를 누른 PC(기록용)
         if self.send(op):self.tc_pressed[p['id']]=pressed
     def tick_tc(self):
         """반 초마다: 남은 시간을 고쳐 쓰고, 10분이 끝난 판을 깜빡이고, 방금 끝난 판은 알림창과 소리로 알립니다."""
@@ -1986,7 +1987,7 @@ class App(tk.Tk):
             try:toast.destroy()
             except tk.TclError:pass
     def check_tc_next(self,moment=None):
-        """1차TC를 누르고 2시간이 지난 판이 있으면 '판 추가 투입 요망' 팝업을 띄웁니다. 이 PC에서 1차TC를 누른 판만 봅니다.
+        """1차TC를 누르고 2시간이 지난 판이 있으면 '판 추가 투입 요망' 팝업을 띄웁니다. 어느 PC에서 누른 판이든 봅니다.
 
         판 색·깜빡임·10분 알람과는 따로 돕니다. 지금 보고 있는 날짜의 판에서 기다릴 것을 챙겨 두므로(tc_next_wait),
         그 뒤에 다른 날짜를 열어 봐도 시간이 되면 뜹니다. 그 날짜를 보고 있는데 판이 더는 해당하지 않으면
@@ -1996,7 +1997,7 @@ class App(tk.Tk):
         for key,card in list(self.cards.items()):
             if key.startswith('popup:'):continue
             p=card['plate'];first=p.get('tc_first')
-            if not self.tc_pc or not isinstance(first,dict) or first.get('pc')!=self.tc_pc or tc_stage(p,moment)[0]=='idle':continue
+            if not isinstance(first,dict) or tc_stage(p,moment)[0]=='idle':continue
             try:
                 started=datetime.fromisoformat(first['at']);moment-started
             except (KeyError,TypeError,ValueError):continue
