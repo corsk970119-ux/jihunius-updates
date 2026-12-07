@@ -1,11 +1,13 @@
-"""세척일보 1차·2차 TC (사용자 요청 2026-12-04).
+"""세척일보 TC (사용자 요청 2026-12-04).
 
-- 판마다 버튼 하나(투입 왼쪽)로 1차TC → 1차건조 → 2차TC → 2차건조. 과정마다 10분.
+- 판마다 버튼 하나(투입 왼쪽)로 1차TC → 1차건조. 과정마다 10분.
+  2026-12-04에는 그 뒤에 2차TC → 2차건조가 있었고 2026-12-07에 없앰(사용자: "2차세척 관련 기능은 없애줘
+  앞으로 1차 tc 1차 건조만 할듯"). 2차가 있던 버전이 적어 둔 2차TC·2차건조는 TC를 마친 판으로 보임.
 - 10분이 끝나면 그 판이 빨강으로 깜빡이고 알림창·소리. 버튼을 누르면 다음 과정으로 넘어감.
 - 10분이 가는 중에 한 번 더 누르면 그 과정이 끝남(취소가 아님).
-- 1차는 하늘, 2차는 보라. 투입(노랑)·포장완료(초록)와 그 버튼들은 그대로.
+- TC 판은 하늘. 투입(노랑)·포장완료(초록)와 그 버튼들은 그대로.
 - 색은 일의 순서(TC세척 → 투입 → 포장완료)에서 뒤쪽 것이 먼저: 투입을 누르면 노랑, 포장완료면 초록.
-- 2차건조까지 다 끝난 뒤 한 번 더 누르면 TC 기록을 지움(한 번 물음).
+- 1차건조까지 다 끝난 뒤 한 번 더 누르면 TC 기록을 지움(한 번 물음).
 - 1차TC를 누르고 2시간이 지나면, 누른 그 PC의 화면 가운데에 "판 투입 2시간 경과 · 판 추가 투입 요망" 팝업.
   다음 판을 넣을 때를 알리는 것이라 그 판의 투입·포장완료와는 상관없고, 색·깜빡임·10분 알람은 그대로.
   2시간은 PC마다 하나만 셈: 그 PC에서 가장 나중에 누른 1차TC가 기준이고 다음 판에 1차TC를 누르면 다시 셈
@@ -28,7 +30,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
-SKY, PURPLE, RED, YELLOW, GREEN = '#8ec5f2', '#c4aff0', '#c62f2f', '#f3d97a', '#9acba6'
+SKY, RED, YELLOW, GREEN = '#8ec5f2', '#c62f2f', '#f3d97a', '#9acba6'
 
 
 class Stub:
@@ -83,51 +85,59 @@ class StageTests(unittest.TestCase):
         return self.m.tc_stage({'tc': tc} if tc is not None else {}, self.moment)
 
     def test_each_step_runs_ten_minutes_then_alarms_until_the_button_is_pressed(self):
-        self.assertEqual((self.m.TC_STEPS, self.m.TC_SECONDS), (('1차TC', '1차건조', '2차TC', '2차건조'), 600))
+        self.assertEqual((self.m.TC_STEPS, self.m.TC_SECONDS), (('1차TC', '1차건조'), 600))
         self.assertEqual(self.stage(None), ('idle', 0, 0))
-        for step in (1, 2, 3, 4):
+        for step in (1, 2):
             with self.subTest(step=step):
                 self.assertEqual(self.stage({'step': step, 'at': self.at(0)}), ('run', step, 600))
                 self.assertEqual(self.stage({'step': step, 'at': self.at(599)}), ('run', step, 1))
                 self.assertEqual(self.stage({'step': step, 'at': self.at(600)}), ('alarm', step, 0))     # 딱 10분에 알람
                 self.assertEqual(self.stage({'step': step, 'at': self.at(3600)}), ('alarm', step, -3000))  # 누를 때까지 알람
                 ended = {'step': step, 'at': self.at(200).isoformat(), 'end': self.at(5).isoformat()}
-                self.assertEqual(self.stage(ended), ('done' if step == 4 else 'wait', step, 0))            # 끝낸 과정은 알람 없음
+                self.assertEqual(self.stage(ended), ('done' if step == 2 else 'wait', step, 0))            # 끝낸 과정은 알람 없음
+
+    def test_second_wash_steps_written_by_an_older_version_read_as_finished(self):
+        # 사용자 요청 2026-12-07: "2차세척 관련 기능은 없애줘 앞으로 1차 tc 1차 건조만 할듯".
+        for step in (3, 4):                                                                              # 예전의 2차TC · 2차건조
+            for tc in ({'step': step, 'at': self.at(0)}, {'step': step, 'at': self.at(599)}, {'step': step, 'at': self.at(600)},
+                       {'step': step, 'at': self.at(3600)}, {'step': step, 'at': self.at(200), 'end': self.at(5).isoformat()},
+                       {'step': step, 'at': '?'}, {'step': step}):
+                self.assertEqual(self.stage(tc), ('done', 2, 0), tc)                                     # 가는 중이든 끝났든: 남은 시간·알람 없이 TC를 마친 판
+        self.assertEqual(self.m.tc_button_text(*self.stage({'step': 3, 'at': self.at(10)})), 'TC 취소')
 
     def test_unreadable_values_never_alarm_or_crash(self):
         for tc in ('1차', 3, [], {}, {'step': 0, 'at': 'x'}, {'step': 5, 'at': self.at(0).isoformat()}, {'step': '1'}):
             self.assertEqual(self.m.tc_stage({'tc': tc}, self.moment), ('idle', 0, 0), tc)
         self.assertEqual(self.m.tc_stage({'tc': None}, self.moment), ('idle', 0, 0))                       # 되돌리기 뒤의 모습
         for at in ('', None, '어제', '2026-12-04T14:00:00'):                                               # 시각을 읽을 수 없음(시간대 없음 포함)
-            self.assertEqual(self.m.tc_stage({'tc': {'step': 2, 'at': at}}, self.moment), ('wait', 2, 0), at)
-            self.assertEqual(self.m.tc_stage({'tc': {'step': 4, 'at': at}}, self.moment), ('done', 4, 0), at)
-        self.assertEqual(self.m.tc_stage({'tc': {'step': 2}}, self.moment), ('wait', 2, 0))
+            self.assertEqual(self.m.tc_stage({'tc': {'step': 1, 'at': at}}, self.moment), ('wait', 1, 0), at)
+            self.assertEqual(self.m.tc_stage({'tc': {'step': 2, 'at': at}}, self.moment), ('done', 2, 0), at)
+        self.assertEqual(self.m.tc_stage({'tc': {'step': 1}}, self.moment), ('wait', 1, 0))
 
     def test_button_says_the_time_left_while_running_and_the_next_step_otherwise(self):
         text = self.m.tc_button_text
         self.assertEqual(text('idle', 0, 0), '1차TC')
-        self.assertEqual([text('run', step, 461.2) for step in (1, 2, 3, 4)], ['TC 07:42', '건조 07:42', 'TC 07:42', '건조 07:42'])
+        self.assertEqual([text('run', step, 461.2) for step in (1, 2)], ['TC 07:42', '건조 07:42'])
         self.assertEqual([text('run', 1, left) for left in (600, 599.9, 599, 60, 0.2)],
                          ['TC 10:00', 'TC 10:00', 'TC 09:59', 'TC 01:00', 'TC 00:01'])
         self.assertEqual(text('run', 2, 725), '건조 10:00')                    # 다른 PC의 시계가 빨라도 10분을 넘겨 적지 않음
         for kind in ('alarm', 'wait'):
-            self.assertEqual([text(kind, step, 0) for step in (1, 2, 3)], ['1차건조', '2차TC', '2차건조'], kind)
-        self.assertEqual((text('alarm', 4, -3), text('done', 4, 0)), ('TC 완료', 'TC 취소'))    # 다 끝난 판: 한 번 더 누르면 취소
-        # 시안에 적은 순서 그대로
+            self.assertEqual(text(kind, 1, 0), '1차건조', kind)
+        self.assertEqual((text('alarm', 2, -3), text('done', 2, 0)), ('TC 완료', 'TC 취소'))    # 다 끝난 판: 한 번 더 누르면 취소
+        # 버튼에 차례로 나오는 글자(2차TC·2차건조는 없음)
         walk = [text('idle', 0, 0)]
-        for step in (1, 2, 3, 4):
+        for step in (1, 2):
             walk += [text('run', step, 599), text('alarm', step, 0)]
-        self.assertEqual(walk, ['1차TC', 'TC 09:59', '1차건조', '건조 09:59', '2차TC', 'TC 09:59', '2차건조', '건조 09:59', 'TC 완료'])
+        self.assertEqual(walk, ['1차TC', 'TC 09:59', '1차건조', '건조 09:59', 'TC 완료'])
 
     def test_alarm_text_names_the_plate_the_step_and_what_comes_next(self):
         started = datetime(2026, 12, 4, 14, 9, 48).astimezone().isoformat()
-        numbered = {'number': 4, 'tc': {'step': 2, 'at': started}}
-        self.assertEqual(self.m.tc_alarm_text(numbered, 2), ('4번 판 · 1차건조 10분 끝', '14:09에 시작 · 다음은 2차TC'))
-        self.assertEqual(self.m.tc_alarm_text(dict(numbered, tc={'step': 1, 'at': started}), 1)[1], '14:09에 시작 · 다음은 1차건조')
-        self.assertEqual(self.m.tc_alarm_text(dict(numbered, tc={'step': 4, 'at': started}), 4),
-                         ('4번 판 · 2차건조 10분 끝', '14:09에 시작 · TC 버튼을 누르면 끝'))
-        self.assertEqual(self.m.tc_alarm_text({'number': 30, 'type': 'cnt', 'tc': {'step': 3, 'at': started}}, 3)[0], 'CNT30 · 2차TC 10분 끝')
-        self.assertEqual(self.m.tc_alarm_text({'number': 4, 'tc': {'step': 3, 'at': '?'}}, 3), ('4번 판 · 2차TC 10분 끝', '다음은 2차건조'))
+        numbered = {'number': 4, 'tc': {'step': 1, 'at': started}}
+        self.assertEqual(self.m.tc_alarm_text(numbered, 1), ('4번 판 · 1차TC 10분 끝', '14:09에 시작 · 다음은 1차건조'))
+        self.assertEqual(self.m.tc_alarm_text(dict(numbered, tc={'step': 2, 'at': started}), 2),
+                         ('4번 판 · 1차건조 10분 끝', '14:09에 시작 · TC 버튼을 누르면 끝'))                # 2차로 넘어가라는 말은 없음
+        self.assertEqual(self.m.tc_alarm_text({'number': 30, 'type': 'cnt', 'tc': {'step': 1, 'at': started}}, 1)[0], 'CNT30 · 1차TC 10분 끝')
+        self.assertEqual(self.m.tc_alarm_text({'number': 4, 'tc': {'step': 1, 'at': '?'}}, 1), ('4번 판 · 1차TC 10분 끝', '다음은 1차건조'))
 
     def day(self, *plates):
         return {'format': 2, 'id': 'store', 'tools': [''] * 9, 'notes': [], 'days': {'2026-12-04': {'manual_plates': True, 'plates': list(plates)}}}
@@ -158,16 +168,16 @@ class StageTests(unittest.TestCase):
             self.send(data, plate=target['id'], old=None, step=1)
         self.assertEqual(target['tc'], {'step': 2, 'at': 'T3', 'pc': 'CNC-2'})
         with patch.object(self.m, 'now', return_value='T4'):
-            self.send(data, plate=target['id'], old=dict(target['tc']), step=3)                      # 예전 버전이 시작한 과정: PC 이름 없음
-        self.assertEqual(target['tc'], {'step': 3, 'at': 'T4'})
+            self.send(data, plate=target['id'], old=dict(target['tc']), step=2)                      # 예전 버전이 시작한 과정: PC 이름 없음
+        self.assertEqual(target['tc'], {'step': 2, 'at': 'T4'})
         self.assertEqual((other, target['put'], target['cells'], target.get('washed')),
                          (untouched, target['put'], ['업체1', '', ''], None))                         # 다른 판·다른 칸은 그대로
         with self.assertRaises(RuntimeError):                                                        # 다른 PC에서 지운 판
             self.send(data, plate='없는 판', old=None, step=1)
-        finished = {'step': 4, 'at': 'T7', 'end': 'T8'}
+        finished = {'step': 2, 'at': 'T7', 'end': 'T8'}
         target['tc'] = dict(finished)
         with self.assertRaises(self.m.ConflictError):                                                # 다 끝난 것을 본 사람만 지울 수 있음
-            self.send(data, plate=target['id'], old={'step': 4, 'at': 'T7'}, clear=True)
+            self.send(data, plate=target['id'], old={'step': 2, 'at': 'T7'}, clear=True)
         self.send(data, plate=target['id'], old=finished, clear=True)                                # 다 끝난 뒤 한 번 더: TC 기록을 지움
         self.assertNotIn('tc', target)
         self.assertNotIn('tc_first', target)                                                         # 2시간 알람의 기준도 같이 지움
@@ -204,6 +214,7 @@ class StageTests(unittest.TestCase):
 
     def test_other_work_on_the_plate_keeps_the_tc_value(self):
         # 이 칸을 모르는 예전 버전도 판을 통째로 읽고 쓰므로, 투입·포장완료·칸 편집·순서 바꾸기를 거쳐도 남아 있어야 한다.
+        # 2차가 있던 버전이 적은 값(step 3)도 고쳐 쓰지 않고 그대로 둔다.
         tc = {'step': 3, 'at': ago(120)}
         target, other = plate(1, put='P', tc=dict(tc)), plate(2)
         data = self.day(target, other); day = '2026-12-04'
@@ -326,13 +337,13 @@ class ScreenTests(unittest.TestCase):
             self.assertEqual(card['tc'].winfo_width(), app.tc_width)
         widths = set()
         target = app.data['days'][app.day]['plates'][0]
-        for tc in (None, {'step': 1, 'at': ago(10)}, {'step': 2, 'at': ago(599)}, {'step': 1, 'at': ago(700)}, {'step': 3, 'at': ago(5), 'end': ago(1)},
-                   {'step': 4, 'at': ago(50), 'end': ago(1)}):
+        for tc in (None, {'step': 1, 'at': ago(10)}, {'step': 2, 'at': ago(599)}, {'step': 1, 'at': ago(700)}, {'step': 1, 'at': ago(5), 'end': ago(1)},
+                   {'step': 2, 'at': ago(700)}, {'step': 2, 'at': ago(50), 'end': ago(1)}):
             target['tc'] = tc; app.render(); app.update()
             widths.add((self.card(app, target)['tc'].winfo_width(), self.card(app, target)['put'].winfo_x()))
         self.assertEqual(len(widths), 1)                                                             # 글자가 바뀌어도 옆 버튼이 밀리지 않음
 
-    def test_one_button_walks_the_four_steps(self):
+    def test_one_button_walks_first_tc_then_first_drying_and_nothing_after(self):
         value = plate(4)
         app = self.launch(value)
         self.assertEqual(self.look(app, value)['card'], '#060b16')                                   # 아직 아무 불도 없음
@@ -341,26 +352,45 @@ class ScreenTests(unittest.TestCase):
         self.assertEqual((app.tc_pc, value['tc_first']['pc']), (self.m.this_pc(), self.m.this_pc()))       # 누른 PC를 함께 적음
         self.assertIn(self.look(app, value)['button'], ('TC 10:00', 'TC 09:59'))
         self.assertTrue(self.painted(app, value, SKY))
-        for step, name, color in ((1, '1차건조', SKY), (2, '2차TC', SKY), (3, '2차건조', PURPLE)):
-            value['tc'] = {'step': step, 'at': ago(605)}; app.render(); app.update()                 # 10분이 지남
-            self.assertEqual(self.look(app, value)['button'], name)                                  # 다음에 시작할 과정
-            self.press(app, value)
-            self.assertEqual({k: self.sent[-1].get(k) for k in ('kind', 'step', 'end', 'pc')},
-                             {'kind': 'tc', 'step': step + 1, 'end': None, 'pc': app.tc_pc})         # 과정마다 누른 PC를 함께 보냄
-            self.assertEqual(self.sent[-1]['old']['step'], step)
-            self.assertEqual((value['tc']['step'], 'end' in value['tc'], value['tc']['pc']), (step + 1, False, app.tc_pc))
-            self.assertIn(self.look(app, value)['button'], [('TC ' if step == 2 else '건조 ') + clock for clock in ('10:00', '09:59')])
-            self.assertTrue(self.painted(app, value, PURPLE if step >= 2 else SKY))                  # 1차는 하늘, 2차는 보라
-        value['tc'] = {'step': 4, 'at': ago(605)}; app.render(); app.update()
-        self.assertEqual(self.look(app, value)['button'], 'TC 완료')
-        self.press(app, value)                                                                       # 2차건조 알람 뒤: 끝
+        value['tc'] = {'step': 1, 'at': ago(605)}; app.render(); app.update()                        # 10분이 지남
+        self.assertEqual(self.look(app, value)['button'], '1차건조')                                  # 다음에 시작할 과정
+        self.press(app, value)
+        self.assertEqual({k: self.sent[-1].get(k) for k in ('kind', 'step', 'end', 'pc')},
+                         {'kind': 'tc', 'step': 2, 'end': None, 'pc': app.tc_pc})                    # 과정마다 누른 PC를 함께 보냄
+        self.assertEqual(self.sent[-1]['old']['step'], 1)
+        self.assertEqual((value['tc']['step'], 'end' in value['tc'], value['tc']['pc']), (2, False, app.tc_pc))
+        self.assertIn(self.look(app, value)['button'], ['건조 10:00', '건조 09:59'])
+        self.assertTrue(self.painted(app, value, SKY))                                               # 건조 중에도 하늘
+        value['tc'] = {'step': 2, 'at': ago(605)}; app.render(); app.update()
+        self.assertEqual(self.look(app, value)['button'], 'TC 완료')                                  # 1차건조 뒤에 2차TC는 없음
+        self.press(app, value)                                                                       # 1차건조 알람 뒤: 끝
         self.assertEqual((self.sent[-1].get('end'), 'step' in self.sent[-1]), (True, False))
         self.assertEqual(self.m.tc_stage(value)[0], 'done')
         self.assertEqual(self.look(app, value)['button'], 'TC 취소')
-        self.assertTrue(self.painted(app, value, PURPLE))                                            # 투입 전까지 보라 그대로
+        self.assertTrue(self.painted(app, value, SKY))                                               # 투입 전까지 하늘 그대로
+        self.assertEqual([op.get('step') for op in self.sent], [1, 2, None])                         # 2차를 시작하는 누름은 어디에도 없음
+
+    def test_second_wash_records_from_an_older_version_show_as_finished_and_never_alarm(self):
+        # 사용자 요청 2026-12-07: "2차세척 관련 기능은 없애줘 앞으로 1차 tc 1차 건조만 할듯".
+        # 2차가 있던 버전이 적어 둔 판(다른 PC가 아직 예전 버전이거나, 지난 날짜의 일보)을 이 버전이 볼 때.
+        running, due, ended = (plate(1, tc={'step': 3, 'at': ago(100)}), plate(2, tc={'step': 4, 'at': ago(600)}),
+                               plate(3, tc={'step': 3, 'at': ago(300), 'end': ago(10)}))
+        app = self.launch(running, due, ended)
+        for _ in range(4):
+            app.tick_tc()
+        app.update()
+        self.assertEqual((app.tc_toast, self.sound.call_count), (None, 0))                           # 2차의 10분 알람은 뜨지 않음
+        for value in (running, due, ended):
+            self.assertEqual(self.look(app, value)['button'], 'TC 취소', value['number'])             # 남은 시간도 2차 과정 이름도 없음
+            self.assertTrue(self.painted(app, value, SKY), value['number'])                          # 깜빡이지 않고, 보라도 아님
+        legacy = copy.deepcopy(running['tc'])
+        with patch.object(self.m.messagebox, 'askyesno', return_value=True):
+            self.press(app, running)                                                                 # TC를 마친 판처럼: 한 번 더 누르면 기록을 지움
+        self.assertEqual(self.sent, [{'kind': 'tc', 'plate': running['id'], 'old': legacy, 'clear': True, 'day': app.day}])
+        self.assertEqual((self.look(app, running)['button'], self.look(app, running)['card']), ('1차TC', '#060b16'))
 
     def test_pressing_once_more_after_everything_is_done_cancels_the_tc(self):
-        finished = {'step': 4, 'at': ago(900), 'end': ago(200)}
+        finished = {'step': 2, 'at': ago(900), 'end': ago(200)}
         value = plate(5, tc=dict(finished))
         app = self.launch(value)
         self.assertEqual(self.look(app, value)['button'], 'TC 취소')
@@ -375,7 +405,7 @@ class ScreenTests(unittest.TestCase):
         self.assertEqual((self.look(app, value)['button'], self.look(app, value)['card']), ('1차TC', '#060b16'))   # 처음 모습으로
         self.press(app, value)                                                                       # 다시 처음부터 할 수 있음
         self.assertEqual((value['tc']['step'], self.m.tc_stage(value)[0]), (1, 'run'))
-        value['tc'] = {'step': 4, 'at': ago(605)}; app.render()
+        value['tc'] = {'step': 2, 'at': ago(605)}; app.render()
         button = self.card(app, value)['tc']
         with patch.object(self.m.time, 'monotonic', return_value=500.0), patch.object(self.m.messagebox, 'askyesno') as ask:
             app.tc_pressed.clear(); button.invoke(); button.invoke()                                 # 'TC 완료'를 두 번 눌러도(더블클릭)
@@ -395,8 +425,8 @@ class ScreenTests(unittest.TestCase):
         self.assertEqual((self.sound.call_count, app.tc_toast), (0, None))
         self.press(app, value)                                                                       # 다음 과정 시작
         self.assertEqual((value['tc']['step'], self.m.tc_stage(value)[0]), (2, 'run'))
-        value['tc'] = {'step': 4, 'at': ago(30)}; app.render()
-        self.press(app, value)                                                                       # 2차건조를 가는 중에 끝내면 바로 TC 끝
+        value['tc'] = {'step': 2, 'at': ago(30)}; app.render()
+        self.press(app, value)                                                                       # 1차건조를 가는 중에 끝내면 바로 TC 끝
         self.assertEqual((self.m.tc_stage(value)[0], self.look(app, value)['button']), ('done', 'TC 취소'))
 
     def test_double_click_does_not_end_the_step_it_just_started(self):
@@ -424,24 +454,24 @@ class ScreenTests(unittest.TestCase):
 
     def test_finished_ten_minutes_blink_red_until_pressed_and_alert_once(self):
         running, ending, stale, packed, loaded = (plate(1, tc={'step': 1, 'at': ago(100)}),
-                                                  plate(4, tc={'step': 2, 'at': ago(601)}),
-                                                  plate(5, tc={'step': 3, 'at': ago(600 + 61)}),
-                                                  plate(6, put=ago(9000), washed=ago(5), tc={'step': 4, 'at': ago(602)}),
-                                                  plate(7, put=ago(50), tc={'step': 4, 'at': ago(600)}))
+                                                  plate(4, tc={'step': 1, 'at': ago(601)}),
+                                                  plate(5, tc={'step': 1, 'at': ago(600 + 61)}),
+                                                  plate(6, put=ago(9000), washed=ago(5), tc={'step': 2, 'at': ago(602)}),
+                                                  plate(7, put=ago(50), tc={'step': 2, 'at': ago(600)}))
         app = self.launch(running, ending, stale, packed, loaded)
         started = datetime.fromisoformat(ending['tc']['at']).strftime('%H:%M')
         with patch.object(app, 'show_tc_alarm', wraps=app.show_tc_alarm) as show:
             app.tc_flash = False; app.tick_tc(); app.update()                                        # 깜빡임 켜짐
             self.assertEqual([[line[0] for line in call.args[0]] for call in show.call_args_list],
-                             [['4번 판 · 1차건조 10분 끝', '7번 판 · 2차건조 10분 끝']])               # 방금 끝난 판만 알림창(투입한 판도)
-            self.assertEqual(show.call_args.args[0][0][1], started + '에 시작 · 다음은 2차TC')
+                             [['4번 판 · 1차TC 10분 끝', '7번 판 · 1차건조 10분 끝']])                 # 방금 끝난 판만 알림창(투입한 판도)
+            self.assertEqual(show.call_args.args[0][0][1], started + '에 시작 · 다음은 1차건조')
             self.assertEqual(self.sound.call_count, 1)                                               # 소리 한 번
             self.assertTrue(self.painted(app, ending, RED) and self.painted(app, stale, RED))        # 오래된 것도 깜빡이기는 함
             self.assertTrue(self.painted(app, loaded, RED))
             self.assertEqual(self.look(app, ending)['title'], (RED, '#ffffff'))
             self.assertTrue(self.painted(app, running, SKY) and self.painted(app, packed, GREEN))    # 포장완료된 판은 초록 그대로
             app.tick_tc(); app.update()                                                              # 깜빡임 꺼짐
-            self.assertTrue(self.painted(app, ending, SKY) and self.painted(app, stale, PURPLE))
+            self.assertTrue(self.painted(app, ending, SKY) and self.painted(app, stale, SKY))
             self.assertTrue(self.painted(app, loaded, YELLOW))                                       # 투입한 판은 빨강 ↔ 노랑
             for _ in range(6):
                 app.tick_tc()
@@ -450,20 +480,20 @@ class ScreenTests(unittest.TestCase):
             self.assertTrue(toast.winfo_exists() and toast.winfo_viewable())
             self.assertEqual(toast.cget('bg'), RED)
             words = [w.cget('text') for w in toast.winfo_children()[0].winfo_children() if isinstance(w, tk.Label)]
-            self.assertEqual(words[:2], ['4번 판 · 1차건조 10분 끝', started + '에 시작 · 다음은 2차TC'])
-            self.assertEqual(words[2], '7번 판 · 2차건조 10분 끝')
+            self.assertEqual(words[:2], ['4번 판 · 1차TC 10분 끝', started + '에 시작 · 다음은 1차건조'])
+            self.assertEqual(words[2], '7번 판 · 1차건조 10분 끝')
             right, bottom = app.winfo_screenwidth(), app.winfo_screenheight()
             self.assertEqual(toast.winfo_x() + toast.winfo_width(), right - 12)                      # 화면 오른쪽 아래
             self.assertEqual(toast.winfo_y() + toast.winfo_height(), bottom - 12 - self.m.TC_TOAST_RAISE)
             self.press(app, ending)                                                                  # 버튼을 누르면 다음 과정, 알람 멈춤
-            self.assertEqual((ending['tc']['step'], self.m.tc_stage(ending)[0]), (3, 'run'))
+            self.assertEqual((ending['tc']['step'], self.m.tc_stage(ending)[0]), (2, 'run'))
             self.press(app, loaded)                                                                  # 투입한 판: 누르면 TC 끝, 노랑으로
             app.tc_flash = False; app.tick_tc(); app.update()
-            self.assertTrue(self.painted(app, ending, PURPLE) and self.painted(app, loaded, YELLOW))
-            ending['tc'] = {'step': 3, 'at': ago(600)}; app.render()                                 # 그 다음 과정이 끝나면 다시 알림
+            self.assertTrue(self.painted(app, ending, SKY) and self.painted(app, loaded, YELLOW))
+            ending['tc'] = {'step': 2, 'at': ago(600)}; app.render()                                 # 그 다음 과정이 끝나면 다시 알림
             app.tick_tc()
             self.assertEqual((show.call_count, self.sound.call_count), (2, 2))
-            self.assertEqual(show.call_args.args[0][0][0], '4번 판 · 2차TC 10분 끝')
+            self.assertEqual(show.call_args.args[0][0][0], '4번 판 · 1차건조 10분 끝')
             self.assertFalse(toast.winfo_exists())                                                   # 앞의 알림창은 새 것으로 바뀜
             app.dismiss_tc_alarm(); app.update()
             self.assertIsNone(app.tc_toast)
@@ -474,18 +504,18 @@ class ScreenTests(unittest.TestCase):
         self.assertTrue(here)
         mine, theirs, legacy, handed_over = (plate(1, tc={'step': 1, 'at': ago(600), 'pc': here}),
                                              plate(2, tc={'step': 2, 'at': ago(601), 'pc': here + '-다른PC'}),
-                                             plate(3, tc={'step': 3, 'at': ago(602)}),                   # 이 버전 전의 프로그램이 시작한 과정
+                                             plate(3, tc={'step': 2, 'at': ago(602)}),                   # PC 이름을 적기 전의 프로그램이 시작한 과정
                                              plate(4, tc={'step': 1, 'at': ago(603), 'pc': here + '-다른PC'}))
         app = self.launch(mine, theirs, legacy, handed_over)
         with patch.object(app, 'show_tc_alarm', wraps=app.show_tc_alarm) as show:
             app.tc_flash = False; app.tick_tc(); app.update()
             self.assertEqual([[line[0] for line in call.args[0]] for call in show.call_args_list],
-                             [['1번 판 · 1차TC 10분 끝', '3번 판 · 2차TC 10분 끝']])                   # 이 PC가 시작한 것 · 누가 시작했는지 모르는 것만
+                             [['1번 판 · 1차TC 10분 끝', '3번 판 · 1차건조 10분 끝']])                 # 이 PC가 시작한 것 · 누가 시작했는지 모르는 것만
             self.assertEqual(self.sound.call_count, 1)
             for value in (mine, theirs, legacy, handed_over):                                        # 현황(깜빡임·다음 과정 이름)은 모두 같이 보임
                 self.assertTrue(self.painted(app, value, RED), value['number'])
             self.assertEqual([self.look(app, value)['button'] for value in (mine, theirs, legacy, handed_over)],
-                             ['1차건조', '2차TC', '2차건조', '1차건조'])
+                             ['1차건조', 'TC 완료', 'TC 완료', '1차건조'])
             for _ in range(4):
                 app.tick_tc()
             self.assertEqual((show.call_count, self.sound.call_count), (1, 1))                       # 다른 PC의 것은 나중에도 뜨지 않음
@@ -526,7 +556,7 @@ class ScreenTests(unittest.TestCase):
         self.assertEqual(self.sound.call_count, 2)                                                   # 소리도 남
 
     def test_clock_repaints_only_what_changed(self):
-        idle, waiting, running = plate(1, put=ago(60)), plate(2, tc={'step': 2, 'at': ago(900), 'end': ago(5)}), plate(3, tc={'step': 3, 'at': ago(100)})
+        idle, waiting, running = plate(1, put=ago(60)), plate(2, tc={'step': 1, 'at': ago(900), 'end': ago(5)}), plate(3, tc={'step': 2, 'at': ago(100)})
         app = self.launch(idle, waiting, running)
         moment = datetime.now().astimezone()
         for value in (idle, waiting, running):                                                       # 이 시각의 모습으로 한 번 칠해 둠
@@ -563,7 +593,7 @@ class ScreenTests(unittest.TestCase):
         app.tc_flash = False; app.tick_tc(); app.tick_tc(); app.update()
         self.assertTrue(self.painted(app, value, YELLOW))                                            # 시계가 돌아도 노랑
         self.assertEqual(self.look(app, value)['button'][:3], 'TC ')                                 # 버튼의 남은 시간은 계속 감
-        for tc in ({'step': 1, 'at': ago(30), 'end': ago(5)}, {'step': 3, 'at': ago(200)}, {'step': 4, 'at': ago(900), 'end': ago(100)}):
+        for tc in ({'step': 1, 'at': ago(30), 'end': ago(5)}, {'step': 2, 'at': ago(200)}, {'step': 2, 'at': ago(900), 'end': ago(100)}):
             value['tc'] = tc; app.render(); app.update()
             self.assertTrue(self.painted(app, value, YELLOW), tc)                                    # TC가 어느 과정이든, 다 끝났든 노랑
         card['washed'].invoke(); app.update()
@@ -579,10 +609,10 @@ class ScreenTests(unittest.TestCase):
             self.assertTrue(self.painted(app, value, YELLOW))
             card['put'].invoke(); app.update()                                                       # 투입 취소: TC 색으로
         self.assertEqual((value['put'], self.m.tc_stage(value)[0]), ('', 'done'))
-        self.assertTrue(self.painted(app, value, PURPLE))
+        self.assertTrue(self.painted(app, value, SKY))
         for widget in card['head'].winfo_children():                                                 # 버튼 모서리 바탕도 지금 판 색
             if isinstance(widget, self.m.RoundedButton):
-                self.assertEqual(widget.cget('bg'), PURPLE)
+                self.assertEqual(widget.cget('bg'), SKY)
 
     def test_popup_card_shows_the_same_button_and_alarms_only_once(self):
         value = plate(4, put=ago(900), tc={'step': 1, 'at': ago(600)})
@@ -608,7 +638,7 @@ class ScreenTests(unittest.TestCase):
 
     def test_two_hours_after_the_first_tc_this_pc_is_told_to_put_in_another_plate(self):
         self.assertEqual((self.m.TC_NEXT_SECONDS, self.m.TC_NEXT_GRACE), (7200, 600))
-        value = plate(3, tc={'step': 4, 'at': ago(4000), 'end': ago(3300)})
+        value = plate(3, tc={'step': 2, 'at': ago(4000), 'end': ago(3300)})
         app = self.launch(value)
         value['tc_first'] = self.first(app, 7190); app.render()
         looks = self.look(app, value)
@@ -643,8 +673,8 @@ class ScreenTests(unittest.TestCase):
         self.assertEqual(self.sent, [])                                                              # 저장되는 것은 없음(알림만)
 
     def test_popup_is_for_the_next_plate_so_put_in_or_packed_does_not_matter(self):
-        put, packed, mid = (plate(1, put=ago(600), tc={'step': 4, 'at': ago(5000), 'end': ago(4000)}),
-                            plate(2, put=ago(900), washed=ago(60), tc={'step': 4, 'at': ago(5000), 'end': ago(4000)}),
+        put, packed, mid = (plate(1, put=ago(600), tc={'step': 2, 'at': ago(5000), 'end': ago(4000)}),
+                            plate(2, put=ago(900), washed=ago(60), tc={'step': 2, 'at': ago(5000), 'end': ago(4000)}),
                             plate(30, kind='cnt', tc={'step': 2, 'at': ago(100)}))
         app = self.launch(put, packed, mid)
         together = self.first(app, 7200)                                                             # 같은 때 누른 것으로 적힌 판들
@@ -658,9 +688,9 @@ class ScreenTests(unittest.TestCase):
 
     def test_popup_only_on_the_pc_that_pressed_and_not_for_cancelled_or_stale_ones(self):
         other_pc, cancelled, unreadable, old, late, no_name = (
-            plate(1, tc={'step': 4, 'at': ago(5000), 'end': ago(4000)}), plate(2), plate(3, tc={'step': 1, 'at': ago(100)}),
-            plate(4, tc={'step': 4, 'at': ago(5000), 'end': ago(4000)}), plate(5, tc={'step': 4, 'at': ago(9000), 'end': ago(8000)}),
-            plate(6, tc={'step': 4, 'at': ago(5000), 'end': ago(4000)}))
+            plate(1, tc={'step': 2, 'at': ago(5000), 'end': ago(4000)}), plate(2), plate(3, tc={'step': 1, 'at': ago(100)}),
+            plate(4, tc={'step': 2, 'at': ago(5000), 'end': ago(4000)}), plate(5, tc={'step': 2, 'at': ago(9000), 'end': ago(8000)}),
+            plate(6, tc={'step': 2, 'at': ago(5000), 'end': ago(4000)}))
         app = self.launch(other_pc, cancelled, unreadable, old, late, no_name)
         other_pc['tc_first'] = self.first(app, 7300, pc=app.tc_pc + '-다른PC')                        # 다른 PC에서 누른 판
         cancelled['tc_first'] = self.first(app, 7300)                                                # TC가 없는 판(취소됨)
@@ -722,7 +752,7 @@ class ScreenTests(unittest.TestCase):
         app.check_tc_next(now)
         self.assertEqual(len(app.tc_next_wait), 1)
         with patch.object(self.m.messagebox, 'askyesno', return_value=True):                         # 그 판의 TC를 끝까지 한 뒤 취소하면
-            fourth['tc'] = {'step': 4, 'at': ago(900), 'end': ago(100)}; app.render()
+            fourth['tc'] = {'step': 2, 'at': ago(900), 'end': ago(100)}; app.render()
             self.press(app, fourth)
         self.assertNotIn('tc_first', fourth)
         app.check_tc_next(now + timedelta(seconds=7300))
