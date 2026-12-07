@@ -145,6 +145,42 @@ class DiscoveryTests(unittest.TestCase):
   a=dict(owner_id='a'*32,owner_name='main',token='a'*64,host='127.0.0.1',port=10000)
   d.exchange('claim',a);a['owner_id']='b'*32
   with self.assertRaises(ValueError):d.exchange('publish',a)
+ def test_owner_file_is_released_before_every_read_and_before_it_is_replaced(self):
+  # 새 NAS: 다른 PC가 붙잡고 있는 예전 owner.json 을 놓게 한 뒤에 읽고, 바꿔 넣기 직전에도 놓게 한다.
+  import json,os,subprocess
+  self.assertEqual(sync._DISCOVERY_HELPER,sync._DISCOVERY_RELEASE+sync._DISCOVERY_BODY)
+  log=self.root/'calls.txt'
+  trace=('import os\n_log=%r\n'
+         'def _note(text):\n with open(_log,"a",encoding="utf8") as f:f.write(text+"\\n")\n'
+         'def fresh(path):_note("fresh "+os.path.basename(str(path)))\n'
+         '_replace=os.replace\n'
+         'def _traced(a,b):\n _note("replace "+os.path.basename(str(b)));return _replace(a,b)\n'
+         'os.replace=_traced\n')%str(log)
+  def run(mode,item=None):
+   result=subprocess.run([sys.executable,'-c',trace+sync._DISCOVERY_BODY],
+    input=json.dumps(dict(folder=str(self.root/'shared'),mode=mode,item=item)),
+    stdout=subprocess.PIPE,stderr=subprocess.PIPE,encoding='utf8',timeout=30)
+   self.assertEqual(result.returncode,0,result.stderr)
+   answer=json.loads(result.stdout);self.assertTrue(answer['ok'],answer)
+   calls=log.read_text(encoding='utf8').split('\n')[:-1];log.unlink()
+   return answer['value'],calls
+  a=dict(owner_id='a'*32,owner_name='main',token='a'*64,host='127.0.0.1',port=10000)
+  self.assertEqual(run('claim',a),(a,['fresh owner.json','fresh owner.json','replace owner.json']))
+  self.assertEqual(run('read'),(a,['fresh owner.json']))
+  moved=dict(a,port=10001)
+  self.assertEqual(run('publish',moved),(moved,['fresh owner.json','fresh owner.json','replace owner.json']))
+  self.assertEqual(run('read'),(moved,['fresh owner.json']))
+ def test_releasing_the_owner_file_never_changes_or_blocks_it(self):
+  # 놓게 하는 일은 Windows에서만 하고, 파일이 없거나 열 수 없어도 조용히 지나가야 한다.
+  import os
+  scope={};exec(compile(sync._DISCOVERY_RELEASE,'release','exec'),scope)
+  path=self.root/'owner.json'
+  scope['fresh'](path)                       # 없는 파일
+  path.write_text('{"a":1}',encoding='utf8');before=path.stat().st_mtime_ns
+  scope['fresh'](path);scope['fresh'](path)
+  self.assertEqual(path.read_text(encoding='utf8'),'{"a":1}')
+  self.assertEqual(path.stat().st_mtime_ns,before)
+  if os.name!='nt':self.assertNotIn('ctypes',scope)
  def test_journal_survives_restart_without_changing_request_id(self):
   self.assertTrue(hasattr(sync,'Outbox'),'Durable pending journal missing')
   p=self.root/'pending.json';j=sync.Outbox(p)

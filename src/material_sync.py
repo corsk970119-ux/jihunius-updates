@@ -435,12 +435,35 @@ def read_json(path,default=None):
 
 # Shared-folder calls run in a killable process: an unavailable SMB share cannot
 # freeze Tk, strand an accumulating set of workers, or lock the local database.
-_DISCOVERY_HELPER = r'''
+#
+# 새 서버(NAS)는 다른 PC가 열어 본 파일을 붙잡고 있게 두어, 바꿔 넣은 파일이 그 PC에서는 예전 내용으로만 읽힌다
+# (2026-12-07 세척일보에서 겪음 — 까닭과 방법은 storage_location.release_other_readers). owner.json 도 같은 방식으로
+# 바꿔 넣으므로, 수집 PC를 다시 켜 포트가 바뀌어도 다른 PC가 예전 포트로만 붙으려 할 수 있다(현장에서 본 것은 아니고 미리 막음).
+# 이 도우미는 따로 뜨는 프로세스라 본체에서 os.replace 에 건 것이 닿지 않아 같은 일을 여기서 한다:
+# 읽기 전과 바꿔 넣기 직전에 혼자 쓰기로 열었다 바로 닫는다. 실패해도 하던 일은 그대로 한다.
+_DISCOVERY_RELEASE = r'''
+import os
+def fresh(path):
+ if os.name!='nt':return
+ try:
+  import ctypes
+  from ctypes import wintypes
+  kernel=ctypes.WinDLL('kernel32',use_last_error=True)
+  create=kernel.CreateFileW
+  create.argtypes=[wintypes.LPCWSTR,wintypes.DWORD,wintypes.DWORD,ctypes.c_void_p,wintypes.DWORD,wintypes.DWORD,wintypes.HANDLE]
+  create.restype=wintypes.HANDLE
+  close=kernel.CloseHandle;close.argtypes=[wintypes.HANDLE];close.restype=wintypes.BOOL
+  handle=create(os.path.abspath(str(path)),0x80000000,0,None,3,0x80,None)
+  if handle is not None and handle!=ctypes.c_void_p(-1).value:close(handle)
+ except Exception:pass
+'''
+_DISCOVERY_BODY = r'''
 import json,os,sys,uuid
 from pathlib import Path
 request=json.load(sys.stdin);folder=Path(request['folder']);mode=request['mode'];item=request.get('item')
 def read():
  try:
+  fresh(folder/'owner.json')
   with (folder/'owner.json').open('rb') as f:data=f.read(8193)
   if len(data)>8192:raise ValueError('공유 연결 설정이 너무 큽니다.')
   value=json.loads(data)
@@ -470,12 +493,14 @@ try:
    tmp=folder/('.owner-'+uuid.uuid4().hex+'.tmp')
    try:
     with tmp.open('w',encoding='utf8') as f:json.dump(result,f,ensure_ascii=False);f.flush();os.fsync(f.fileno())
+    fresh(folder/'owner.json')
     os.replace(str(tmp),str(folder/'owner.json'))
    finally:
     if tmp.exists():tmp.unlink()
  print(json.dumps({'ok':True,'value':result},ensure_ascii=True))
 except Exception as e:print(json.dumps({'ok':False,'error':str(e)},ensure_ascii=True))
 '''
+_DISCOVERY_HELPER = _DISCOVERY_RELEASE + _DISCOVERY_BODY
 
 class Discovery:
     def __init__(self,folder):self.folder=Path(folder)
