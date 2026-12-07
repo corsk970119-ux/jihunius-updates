@@ -61,6 +61,9 @@ TC_TOAST_RAISE = 100     # 메인 창의 머신 알림(같은 구석)과 겹치�
 # 다음 판을 넣을 때를 알리는 것이라 그 판의 투입·포장완료와는 상관없고, 판 색·깜빡임·10분 알람은 건드리지 않습니다
 # ("깜빡임이런건 하나도 건드리지말고"). 판에는 'tc_first': {'at': 1차TC를 누른 시각, 'pc': 누른 PC 이름}을 따로 적습니다
 # ('tc'는 과정이 넘어갈 때마다 시작 시각이 바뀌므로). TC를 취소하면 같이 지웁니다.
+# 2시간은 PC마다 하나만 셉니다(사용자 요청 2026-12-07: "이 pc에서 1차 tc 넣은 시간 기준으로 뜨고 그다음에 넣으면 그 타이머가
+# 초기화"): 이 PC에서 가장 나중에 누른 1차TC가 기준이고, 그 전에 누른 판들의 2시간은 뜨지 않습니다. 나중에 누른 것을
+# 되돌리면(Ctrl+Z · TC 취소) 그 앞에 누른 것이 다시 기준이 됩니다. 새로 누르지 않으면 한 번만 뜹니다(되풀이하지 않음).
 TC_NEXT_SECONDS = 7200
 TC_NEXT_GRACE = 600      # 2시간이 됐을 때 세척일보가 꺼져 있었으면, 10분 안에 켠 경우까지만 띄움
 
@@ -1993,11 +1996,12 @@ class App(tk.Tk):
             try:toast.destroy()
             except tk.TclError:pass
     def check_tc_next(self,moment=None):
-        """1차TC를 누르고 2시간이 지난 판이 있으면 '판 추가 투입 요망' 팝업을 띄웁니다. 이 PC에서 1차TC를 누른 판만 봅니다.
+        """이 PC에서 마지막으로 1차TC를 누르고 2시간이 지나면 '판 추가 투입 요망' 팝업을 띄웁니다. 이 PC에서 1차TC를 누른 판만 봅니다.
 
-        판 색·깜빡임·10분 알람과는 따로 돕니다. 지금 보고 있는 날짜의 판에서 기다릴 것을 챙겨 두므로(tc_next_wait),
-        그 뒤에 다른 날짜를 열어 봐도 시간이 되면 뜹니다. 그 날짜를 보고 있는데 판이 더는 해당하지 않으면
-        (TC 취소 · 판 삭제) 기다리던 것을 지웁니다."""
+        2시간은 PC마다 하나만 셉니다: 이 PC에서 가장 나중에 누른 1차TC가 기준이고, 다음 판에 1차TC를 누르면 그때부터 다시
+        셉니다(그 전에 누른 판들의 2시간은 뜨지 않음). 판 색·깜빡임·10분 알람과는 따로 돕니다. 지금 보고 있는 날짜의
+        판에서 기다릴 것을 챙겨 두므로(tc_next_wait), 그 뒤에 다른 날짜를 열어 봐도 시간이 되면 뜹니다. 그 날짜를 보고
+        있는데 판이 더는 해당하지 않으면(TC 취소 · 판 삭제) 기다리던 것을 지우고, 그 앞에 누른 것이 다시 기준이 됩니다."""
         moment=moment or datetime.now().astimezone()
         seen=set()
         for key,card in list(self.cards.items()):
@@ -2011,14 +2015,17 @@ class App(tk.Tk):
             if mark not in self.tc_alerted and mark not in self.tc_next_wait:
                 title=plate_title(p)+(' 판' if p.get('type') not in ('cnt','complete') else '')
                 self.tc_next_wait[mark]=(self.day,started,title)
-        due=[]
         for mark,(day,started,title) in list(self.tc_next_wait.items()):
-            if day==self.day and mark not in seen:
-                del self.tc_next_wait[mark];continue
-            late=(moment-started).total_seconds()-TC_NEXT_SECONDS
-            if late<0:continue
-            del self.tc_next_wait[mark];self.tc_alerted.add(mark)
-            if late<=TC_NEXT_GRACE:due.append(title+' · 1차TC '+started.strftime('%H:%M')+' 시작')
+            if day==self.day and mark not in seen:del self.tc_next_wait[mark]
+        if not self.tc_next_wait:return
+        latest=max(started for day,started,title in self.tc_next_wait.values())     # 이 PC에서 가장 나중에 누른 1차TC가 기준
+        late=(moment-latest).total_seconds()-TC_NEXT_SECONDS
+        if late<0:return                    # 그 전에 누른 판들은 기다리는 채로 둠(나중 것을 되돌리면 다시 기준이 됨)
+        due=[]
+        for mark,(day,started,title) in sorted(self.tc_next_wait.items(),key=lambda item:item[1][1]):
+            self.tc_alerted.add(mark)       # 기준이 된 것이 울렸으니 그 전에 누른 판들도 함께 끝냄
+            if started==latest and late<=TC_NEXT_GRACE:due.append(title+' · 1차TC '+started.strftime('%H:%M')+' 시작')
+        self.tc_next_wait.clear()
         if due:self.show_tc_next(due)
     def show_tc_next(self,lines):
         """주모니터 가운데의 팝업 "판 투입 2시간 경과 · 판 추가 투입 요망". 확인을 누를 때까지 다른 창 위에 떠 있습니다.

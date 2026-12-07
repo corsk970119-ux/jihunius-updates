@@ -8,6 +8,8 @@
 - 2차건조까지 다 끝난 뒤 한 번 더 누르면 TC 기록을 지움(한 번 물음).
 - 1차TC를 누르고 2시간이 지나면, 누른 그 PC의 화면 가운데에 "판 투입 2시간 경과 · 판 추가 투입 요망" 팝업.
   다음 판을 넣을 때를 알리는 것이라 그 판의 투입·포장완료와는 상관없고, 색·깜빡임·10분 알람은 그대로.
+  2시간은 PC마다 하나만 셈: 그 PC에서 가장 나중에 누른 1차TC가 기준이고 다음 판에 1차TC를 누르면 다시 셈
+  (사용자 요청 2026-12-07: "이 pc에서 1차 tc 넣은 시간 기준으로 뜨고 그다음에 넣으면 그 타이머가 초기화").
 - 현황(버튼 글자·남은 시간·판 색·깜빡임)은 세척일보를 켠 모든 PC에 같이 보이고, 10분 알림창·소리는 그 과정을
   시작한(버튼을 누른) PC에만 뜸(사용자 요청 2026-12-07: "현황은 양쪽pc공유하되 알람은 누른 pc에서만").
 """
@@ -645,8 +647,9 @@ class ScreenTests(unittest.TestCase):
                             plate(2, put=ago(900), washed=ago(60), tc={'step': 4, 'at': ago(5000), 'end': ago(4000)}),
                             plate(30, kind='cnt', tc={'step': 2, 'at': ago(100)}))
         app = self.launch(put, packed, mid)
+        together = self.first(app, 7200)                                                             # 같은 때 누른 것으로 적힌 판들
         for value in (put, packed, mid):
-            value['tc_first'] = self.first(app, 7200)
+            value['tc_first'] = dict(together)
         app.render(); app.tick_tc(); app.update()
         words = self.popup_words(app)
         self.assertEqual([w.split(' · ')[0] for w in words[3:]], ['1번 판', '2번 판', 'CNT30'])      # 투입·포장완료한 판, 과정 중인 판 모두
@@ -679,7 +682,8 @@ class ScreenTests(unittest.TestCase):
         value['tc_first'] = {'at': ago(7300), 'pc': ''}; nameless.render(); nameless.tick_tc()
         self.assertIsNone(nameless.tc_next_window)
 
-    def test_waiting_popups_survive_a_look_at_another_date_and_add_lines_until_confirmed(self):
+    def test_one_timer_per_pc_restarts_with_the_next_first_tc_and_survives_a_look_at_another_date(self):
+        # 사용자 요청 2026-12-07: "이 pc에서 1차 tc 넣은 시간 기준으로 뜨고 그다음에 넣으면 그 타이머가 초기화 됐으면".
         first, second = plate(1, tc={'step': 1, 'at': ago(60)}), plate(2, tc={'step': 1, 'at': ago(30)})
         app = self.launch(first, second)
         first['tc_first'] = self.first(app, 60); second['tc_first'] = self.first(app, 30)
@@ -690,26 +694,77 @@ class ScreenTests(unittest.TestCase):
         today = app.day
         app.day = '2026-01-02'; app.data['days'][app.day] = {'manual_plates': True, 'plates': [plate(9)]}
         app.render(); app.update()                                                                   # 다른 날짜를 열어 봄
-        app.check_tc_next(now + timedelta(seconds=7200 - 61))
+        app.check_tc_next(now + timedelta(seconds=7200 - 59)); app.update()                          # 1번 판을 누른 지 2시간
+        self.assertEqual((app.tc_next_window, self.sound.call_count), (None, 0))                     # 그 뒤에 2번 판을 눌렀으므로 뜨지 않음
+        self.assertEqual(len(app.tc_next_wait), 2)
+        app.check_tc_next(now + timedelta(seconds=7200 - 31)); app.update()
         self.assertIsNone(app.tc_next_window)
-        app.check_tc_next(now + timedelta(seconds=7200 - 59)); app.update()                          # 1번 판이 2시간
-        self.assertEqual([w.split(' · ')[0] for w in self.popup_words(app)[3:]], ['1번 판'])
+        app.check_tc_next(now + timedelta(seconds=7200 - 29)); app.update()                          # 마지막에 누른 2번 판에서 2시간
+        self.assertEqual([w.split(' · ')[0] for w in self.popup_words(app)[3:]], ['2번 판'])         # 팝업은 한 번, 마지막 판 기준
+        self.assertEqual((self.sound.call_count, app.tc_next_wait), (1, {}))
         shown = app.tc_next_window
-        app.check_tc_next(now + timedelta(seconds=7200 - 29)); app.update()                          # 확인하기 전에 2번 판도 2시간
-        self.assertEqual([w.split(' · ')[0] for w in self.popup_words(app)[3:]], ['1번 판', '2번 판'])
+        for later in (7200, 7200 + 300, 7200 + 601):
+            app.check_tc_next(now + timedelta(seconds=later))
+        self.assertEqual((app.tc_next_window, self.sound.call_count), (shown, 1))                    # 1번 판의 2시간은 나중에도 뜨지 않음
+        app.day = today; app.render()
+        app.check_tc_next(now + timedelta(seconds=7200 + 30))
+        self.assertEqual((app.tc_next_wait, self.sound.call_count), ({}, 1))                         # 그 날짜로 돌아와도 다시 세지 않음
+        third = plate(3, tc={'step': 1, 'at': ago(10)}); third['tc_first'] = self.first(app, 10)     # 그 뒤에 다음 판에 1차TC
+        app.data['days'][today]['plates'].append(third); app.render()
+        app.check_tc_next(now)
+        self.assertEqual(len(app.tc_next_wait), 1)                                                   # 그때부터 다시 2시간
+        app.check_tc_next(now + timedelta(seconds=7200 + 30)); app.update()
+        self.assertEqual([w.split(' · ')[0] for w in self.popup_words(app)[3:]], ['2번 판', '3번 판'])   # 확인하기 전이면 같은 팝업에 줄을 더함
         self.assertEqual((shown.winfo_exists(), self.sound.call_count, app.tc_next_wait), (0, 2, {}))
         app.close_tc_next()
-        app.day = today; app.render()
-        third = plate(3, tc={'step': 1, 'at': ago(10)}); third['tc_first'] = self.first(app, 10)
-        app.data['days'][today]['plates'].append(third); app.render()
+        fourth = plate(4, tc={'step': 1, 'at': ago(10)}); fourth['tc_first'] = self.first(app, 10)
+        app.data['days'][today]['plates'].append(fourth); app.render()
         app.check_tc_next(now)
         self.assertEqual(len(app.tc_next_wait), 1)
         with patch.object(self.m.messagebox, 'askyesno', return_value=True):                         # 그 판의 TC를 끝까지 한 뒤 취소하면
-            third['tc'] = {'step': 4, 'at': ago(900), 'end': ago(100)}; app.render()
-            self.press(app, third)
-        self.assertNotIn('tc_first', third)
+            fourth['tc'] = {'step': 4, 'at': ago(900), 'end': ago(100)}; app.render()
+            self.press(app, fourth)
+        self.assertNotIn('tc_first', fourth)
         app.check_tc_next(now + timedelta(seconds=7300))
         self.assertEqual((app.tc_next_wait, app.tc_next_window), ({}, None))                         # 기다리던 알람도 없어짐
+
+    def test_pressing_first_tc_on_the_next_plate_restarts_the_two_hours_and_undo_gives_them_back(self):
+        one, two, elsewhere = plate(1), plate(2), plate(3, tc={'step': 1, 'at': ago(5)})
+        app = self.launch(one, two, elsewhere)
+        base = datetime.now().astimezone().replace(microsecond=0)
+        stamp = lambda seconds: (base + timedelta(seconds=seconds)).isoformat(timespec='seconds')
+        elsewhere['tc_first'] = {'at': stamp(1800), 'pc': app.tc_pc + '-다른PC'}; app.render()        # 다른 PC가 그 사이에 누른 판
+        with patch.object(self.m, 'now', return_value=stamp(0)):
+            self.press(app, one)                                                                     # 이 PC에서 1번 판 1차TC
+        with patch.object(self.m, 'now', return_value=stamp(3600)):
+            self.press(app, two)                                                                     # 한 시간 뒤 2번 판 1차TC
+        self.assertEqual((one['tc_first'], two['tc_first']),
+                         ({'at': stamp(0), 'pc': app.tc_pc}, {'at': stamp(3600), 'pc': app.tc_pc}))
+        app.check_tc_next(base + timedelta(seconds=7200)); app.update()                              # 1번 판에서 2시간
+        self.assertEqual((app.tc_next_window, self.sound.call_count), (None, 0))                     # 뜨지 않음: 2번 판을 넣으면서 다시 세기 시작
+        app.check_tc_next(base + timedelta(seconds=9000)); app.update()                              # 다른 PC가 누른 판은 이 PC의 타이머와 상관없음
+        self.assertIsNone(app.tc_next_window)
+        app.check_tc_next(base + timedelta(seconds=3600 + 7199)); app.update()
+        self.assertIsNone(app.tc_next_window)
+        app.check_tc_next(base + timedelta(seconds=3600 + 7200)); app.update()                       # 2번 판에서 딱 2시간
+        self.assertEqual(self.popup_words(app)[3:], ['2번 판 · 1차TC ' + (base + timedelta(seconds=3600)).strftime('%H:%M') + ' 시작'])
+        self.assertEqual(self.sound.call_count, 1)
+        app.close_tc_next()
+        # 나중에 누른 것을 되돌리면(Ctrl+Z) 그 앞에 누른 판이 다시 기준이 된다.
+        three, four = plate(5), plate(6)
+        again = self.launch(three, four)
+        with patch.object(self.m, 'now', return_value=stamp(0)):
+            self.press(again, three)
+        with patch.object(self.m, 'now', return_value=stamp(60)):
+            self.press(again, four)
+        again.check_tc_next(base + timedelta(seconds=120))
+        self.assertEqual(len(again.tc_next_wait), 2)
+        four.pop('tc'); four.pop('tc_first'); again.render()                                         # 잘못 누른 것을 되돌림
+        again.check_tc_next(base + timedelta(seconds=7199)); again.update()
+        self.assertIsNone(again.tc_next_window)
+        again.check_tc_next(base + timedelta(seconds=7200)); again.update()
+        self.assertEqual([w.split(' · ')[0] for w in self.popup_words(again)[3:]], ['5번 판'])
+        self.assertEqual((self.sound.call_count, again.tc_next_wait), (2, {}))
 
     def test_popup_falls_back_to_a_plain_window_and_then_to_the_status_line(self):
         value = plate(8, tc={'step': 1, 'at': ago(100)})
