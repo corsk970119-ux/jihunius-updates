@@ -123,6 +123,90 @@ def update_marker():
     return os.path.join(OLD_FOLDERS['handover'], UPDATE_MARKER_NAME)
 
 
+# ── 다른 PC가 붙잡고 있는 예전 내용 놓게 하기 (2026-12-07) ─────────────────────────────────────────
+# 새 서버(\\192.168.0.50, 시놀로지 NAS)로 옮긴 뒤 두 PC가 같은 폴더에 "연결됨"인데도 한 PC에서 저장한 것이 다른 PC에
+# 아예 보이지 않았습니다(사용자 보고 2026-12-07: 세척일보의 투입·포장완료가 공유되지 않음).
+# 지후니우스는 임시 파일에 쓴 뒤 제자리에 바꿔 넣는데(os.replace), 이 서버는 그렇게 바뀐 파일을 다른 PC가 열어 둔 채
+# (Windows가 닫은 파일도 한동안 열어 둔 것처럼 붙잡고 있음 — SMB 임대)로 두어도 알리지 않습니다. 그 PC는 붙잡고 있던
+# 예전 파일만 계속 읽습니다. 예전 서버(Windows)는 바꿔 넣을 때 다른 PC가 놓게 했습니다.
+# 그래서 공유폴더의 파일을 바꿔 넣기 직전에 그 파일을 '혼자 쓰기'로 한 번 열었다 닫습니다. 서버는 다른 PC가 붙잡은 것과
+# 부딪치므로 그 PC들에게 놓으라고 알리고, 놓은 PC는 다음에 읽을 때 서버에서 새 파일을 받습니다. 파일 내용은 건드리지 않습니다.
+# 현장 서버에서 직접 확인하지는 못했습니다(서버 쪽에서는 NAS의 SMB 고급 설정 'Opportunistic Locking'을 꺼도 같은 효과).
+def is_network_path(path, drive_type=None):
+    """Windows 경로로 봤을 때 공유폴더(\\\\서버\\… 또는 네트워크 드라이브)의 파일인지."""
+    import ntpath
+    if not isinstance(path, str) or not path:
+        return False
+    text = ntpath.normpath(path)
+    if text.startswith('\\\\?\\'):
+        return text.upper().startswith('\\\\?\\UNC\\')
+    if text.startswith('\\\\'):
+        return True
+    drive = ntpath.splitdrive(text)[0]
+    if len(drive) != 2 or drive[1] != ':':
+        return False
+    if drive_type is None:
+        import ctypes
+        drive_type = ctypes.windll.kernel32.GetDriveTypeW
+    return drive_type(drive.upper() + '\\') == 4   # DRIVE_REMOTE
+
+
+def release_other_readers(path):
+    """공유폴더의 이 파일을 다른 PC들이 붙잡고 있으면 놓게 합니다(혼자 쓰기로 열었다 바로 닫음). 놓게 했으면 True.
+
+    파일이 없거나 누가 실제로 쓰는 중이면 아무 일도 하지 않습니다. 내용·시각은 바뀌지 않습니다.
+    읽기 직전에 부르면 이 PC가 붙잡고 있던 것도 놓습니다(Windows가 맞지 않는 열기 앞에서 붙잡은 것을 닫음) — 세척일보가 씁니다.
+    """
+    if os.name != 'nt':
+        return False
+    import ctypes
+    from ctypes import wintypes
+    text = os.path.abspath(os.fspath(path))
+    if not is_network_path(text):
+        return False
+    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    create = kernel.CreateFileW
+    create.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p,
+                       wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+    create.restype = wintypes.HANDLE
+    close = kernel.CloseHandle
+    close.argtypes = [wintypes.HANDLE]
+    close.restype = wintypes.BOOL
+    # 읽기 권한 · 공유 없음(0) · 있는 파일만(3). 공유 없음이 다른 PC가 붙잡은 것과 부딪쳐 서버가 놓게 합니다.
+    handle = create(text, 0x80000000, 0, None, 3, 0x80, None)
+    if handle is None or handle == ctypes.c_void_p(-1).value:
+        return False
+    close(handle)
+    return True
+
+
+def install_fresh_replace(release=None):
+    """이 프로세스의 os.replace 가 공유폴더의 파일을 바꿔 넣기 전에 release_other_readers 를 먼저 부르게 합니다.
+
+    저장하는 곳이 여러 군데(세척일보·돌출량·특수 돌출량·인수인계·소재 연결)이고 세척일보 본문은 기준본에 고정돼 있어
+    한곳에서 겁니다. 놓게 하는 일이 실패해도 저장은 그대로 합니다. Windows가 아니면(시험용 release 없이) 아무것도 하지 않습니다.
+    """
+    if getattr(os.replace, 'jihunius_fresh', False):
+        return False
+    if release is None:
+        if os.name != 'nt':
+            return False
+        release = release_other_readers
+    original = os.replace
+
+    def replace(src, dst, *args, **kwargs):
+        if not args and not kwargs:
+            try:
+                release(dst)
+            except Exception:
+                pass
+        return original(src, dst, *args, **kwargs)
+    replace.jihunius_fresh = True
+    replace.jihunius_original = original
+    os.replace = replace
+    return True
+
+
 def marker_present():
     """새 위치에 '옮김 완료' 표시가 있는지(네트워크). 못 읽으면 없는 것으로 봅니다."""
     try:

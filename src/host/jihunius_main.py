@@ -3254,6 +3254,8 @@ def _suite_load_support(name, text):
 SuiteWindowState = ...  # build: tools/build_app.py
 # 공유 저장 위치(예전 개인 폴더 → 생산공유폴더, 2026-12-05부터 새 서버의 생산공유폴더). src/storage_location.py
 SuiteStorage = ...  # build: tools/build_app.py
+# 공유폴더의 파일을 바꿔 넣기 전에 다른 PC가 붙잡은 예전 내용을 놓게 합니다(새 서버에서 저장이 다른 PC에 안 보이던 문제, 2026-12-07).
+SuiteStorage.install_fresh_replace()
 
 
 class HandoverAwarePlacement:
@@ -6140,7 +6142,7 @@ class IntegrationApp:
 
 
 
-SUITE_APP_VERSION = '2026.12.07.1'
+SUITE_APP_VERSION = '2026.12.07.2'
 SUITE_UPDATE_PROTOCOL = 1
 SuiteUpdater = ...  # build: tools/build_app.py
 def suite_update_marker():

@@ -34,6 +34,60 @@ def load(path, name):
     return module
 
 
+class FreshReplaceTests(unittest.TestCase):
+    """공유폴더의 파일을 바꿔 넣기 전에 다른 PC가 붙잡은 예전 내용을 놓게 합니다(2026-12-07, 새 서버에서 저장이 안 보이던 문제)."""
+
+    def setUp(self):
+        self.storage = load('src/storage_location.py', 'storage_fresh_' + uuid.uuid4().hex)
+        original = getattr(os.replace, 'jihunius_original', os.replace)
+        self.addCleanup(setattr, os, 'replace', os.replace)
+        os.replace = original
+        self.folder = Path(tempfile.mkdtemp())
+
+    def pair(self):
+        source, target = self.folder / 'new.tmp', self.folder / 'data.json'
+        source.write_text('새 내용', encoding='utf-8')
+        target.write_text('예전 내용', encoding='utf-8')
+        return source, target
+
+    def test_shared_folder_paths_are_recognized(self):
+        kind = lambda root: {'X:\\': 4, 'Y:\\': 4, 'C:\\': 3, 'F:\\': 2}.get(root, 1)
+        for path in (r'\\192.168.0.50\생산공유폴더\지후니우스 저장\세척일보\공구대.json', r'X:\지후니우스 저장\세척일보\공구대.json',
+                     r'y:\a.json', '//192.168.0.50/생산공유폴더/a.json', r'\\?\UNC\서버\공유\a.json'):
+            self.assertTrue(self.storage.is_network_path(path, kind), path)
+        for path in (r'C:\Users\cnc\AppData\Local\WashLog\settings.json', r'F:\a.json', r'\\?\C:\a.json', 'a.json', '', None, 3):
+            self.assertFalse(self.storage.is_network_path(path, kind), path)
+
+    def test_nothing_is_installed_outside_windows_unless_asked(self):
+        if os.name == 'nt':
+            self.skipTest('Windows에서는 실제로 겁니다')
+        plain = os.replace
+        self.assertFalse(self.storage.install_fresh_replace())
+        self.assertIs(os.replace, plain)
+        self.assertFalse(self.storage.release_other_readers(r'\\192.168.0.50\생산공유폴더\a.json'))
+
+    def test_the_target_is_released_first_and_then_replaced(self):
+        source, target = self.pair()
+        seen = []
+        self.assertTrue(self.storage.install_fresh_replace(lambda path: seen.append((path, target.read_text(encoding='utf-8')))))
+        self.assertFalse(self.storage.install_fresh_replace(lambda path: seen.append('두 번 걸림')))
+        os.replace(str(source), str(target))
+        self.assertEqual(seen, [(str(target), '예전 내용')])              # 바꿔 넣기 전에, 받는 쪽 파일에 대해 한 번
+        self.assertEqual(target.read_text(encoding='utf-8'), '새 내용')
+        self.assertFalse(source.exists())
+
+    def test_saving_goes_on_when_releasing_fails(self):
+        source, target = self.pair()
+
+        def broken(path):
+            raise OSError('서버 응답 없음')
+        self.storage.install_fresh_replace(broken)
+        os.replace(str(source), str(target))
+        self.assertEqual(target.read_text(encoding='utf-8'), '새 내용')
+        with self.assertRaises(FileNotFoundError):                       # 원래 나던 오류는 그대로 납니다
+            os.replace(str(self.folder / '없는 파일'), str(target))
+
+
 class Sandbox(unittest.TestCase):
     """PC에 기억하는 파일과 새 위치를 임시 폴더로 돌립니다."""
 
@@ -555,6 +609,35 @@ class CompanionStorageTests(Sandbox):
         module, saved, probe = self.run_wash_log(True, None)
         self.assertEqual(module.DEFAULT_FOLDER, os.path.join(probe.NEW_ROOT, '세척일보'))
         self.assertIsNone(saved)
+
+    def test_wash_log_lets_go_of_what_this_pc_held_before_every_read(self):
+        # 2026-12-07: 새 서버에서 두 PC가 "연결됨"인데 한 PC가 저장한 것이 다른 PC에 보이지 않았다. 읽기 직전에 읽을 파일마다 놓는다.
+        module, _saved, _probe = self.run_wash_log(True, None)
+        folder = self.base / 'wash store'
+        folder.mkdir()
+        store = module.Store(folder)
+        released = []
+        with patch.object(sys.modules['jihunius_storage'], 'release_other_readers', released.append):
+            data = store.connect('2026-12-07')
+            del released[:]
+            again = store.read('2026-12-07', catalog=False)
+            self.assertEqual(released, [str(store.meta), str(store.scope_path('tools')), str(store.scope_path('notes')),
+                                        str(store.day_path('2026-12-07'))])
+            del released[:]
+            store.update({'kind': 'tool', 'index': 0, 'old': '', 'value': 'T1'})
+            self.assertEqual(released[:3], [str(store.meta), str(store.scope_path('tools')), str(store.scope_path('notes'))])
+            with patch.object(sys.modules['jihunius_storage'], 'release_other_readers', side_effect=OSError('서버 응답 없음')):
+                self.assertEqual(store.read('2026-12-07', catalog=False)['tools'][0], 'T1')     # 놓기가 실패해도 읽기는 그대로
+        self.assertEqual(again['id'], data['id'])
+
+    def test_every_companion_and_the_main_program_release_before_replacing(self):
+        for key in ('protrusion', 'wash-log', 'special-table', 'material'):
+            source = companion_source(ROOT, key).decode('utf-8')
+            self.assertEqual(source.count('\n_storage_module.install_fresh_replace()\n'), 1, key)
+            self.assertLess(source.index("_storage_sys.modules['jihunius_storage'] = _storage_module"),
+                            source.index('_storage_module.install_fresh_replace()'), key)
+        main = (ROOT / 'src/host/jihunius_main.py').read_text(encoding='utf-8')
+        self.assertEqual(main.count('\nSuiteStorage.install_fresh_replace()\n'), 1)
 
     def test_every_companion_carries_the_storage_module(self):
         for key in ('protrusion', 'wash-log', 'special-table', 'material'):

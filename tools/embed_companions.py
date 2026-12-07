@@ -15,6 +15,9 @@ ROOT = Path(__file__).resolve().parents[1]
 #   한 PC에서 적은 것이 다른 PC에서 보이지 않았습니다. 그래서 이 PC가 기억하던 폴더가 무엇이든 기본 폴더로 고치고,
 #   연결은 늘 기본 폴더로만 하며, 경로설정의 폴더 고르기 단추(폴더 선택 · 연결 / 이 PC에 적용)는 감춥니다.
 #   다른 폴더에 적어 둔 일보는 그 폴더에 그대로 남습니다(옮기지도 지우지도 않음).
+# - 일보를 읽기 직전에, 읽을 파일들에 대해 이 PC가 붙잡고 있던 예전 내용을 놓습니다(_storage_fresh_reads, 2026-12-07).
+#   새 서버에서 다른 PC가 저장한 것이 "연결됨"인 채로 보이지 않던 문제 — 까닭은 storage_location.release_other_readers 에 있습니다.
+#   저장하는 쪽에서도 놓게 하지만(install_fresh_replace), 아직 업데이트하지 않은 PC가 저장한 것도 보이도록 읽는 쪽에서도 합니다.
 WASH_LOG_STORAGE = '''
 if _storage_module.moved():
     DEFAULT_PARENT = _storage_module.NEW_ROOT
@@ -57,6 +60,22 @@ def _storage_default_folder_only():
                     button.pack_forget()
     App.connect, App.__init__ = connect, __init__
 _storage_default_folder_only()
+def _storage_fresh_reads():
+    original = Store._read
+    def _read(self, day=None, catalog=True):
+        paths = [self.meta, self.scope_path('tools'), self.scope_path('notes')]
+        try:
+            if day: paths.append(self.day_path(day))
+        except (TypeError, ValueError):
+            pass
+        for path in paths:
+            try:
+                _storage_module.release_other_readers(str(path))
+            except Exception:
+                pass
+        return original(self, day, catalog=catalog)
+    Store._read = _read
+_storage_fresh_reads()
 '''
 
 
@@ -105,7 +124,10 @@ def companion_source(root, key):
     storage_support=("\nimport types as _storage_types, sys as _storage_sys\n"
         "_storage_module = _storage_types.ModuleType('jihunius_storage')\n"
         "_storage_sys.modules['jihunius_storage'] = _storage_module\n"
-        "exec(compile("+repr(storage)+", '<jihunius_storage>', 'exec'), _storage_module.__dict__)\n")
+        "exec(compile("+repr(storage)+", '<jihunius_storage>', 'exec'), _storage_module.__dict__)\n"
+        # 공유폴더의 파일을 바꿔 넣기 전에 다른 PC가 붙잡은 예전 내용을 놓게 합니다(storage_location.install_fresh_replace).
+        # 보조창이 따로 띄우는 저장 프로세스(세척일보)도 이 줄을 다시 지나갑니다.
+        "_storage_module.install_fresh_replace()\n")
     if key == 'wash-log':
         storage_support += WASH_LOG_STORAGE
     lines[entry.lineno - 1:entry.lineno - 1] = ['\n' + helper + '\n' + adapter + visual_support + storage_support + '\n\n']
