@@ -111,7 +111,9 @@ def tc_button_text(kind, step, left):
     return TC_STEPS[step] if step < TC_LAST else 'TC 완료'
 
 def tc_strip_items(plates, moment=None):
-    """판 추가 버튼 위의 TC 현황 줄에 적을 것: [('5번판 · TC 8분 남음', False), ('4번판 · 건조 끝', True)] — 뒤의 값은 10분이 끝났는지.
+    """판 추가 버튼 위의 TC 현황 줄에 적을 것: [('5번판 · TC 8분 남음', False, 판 id), ('4번판 · 건조 끝', True, 판 id)].
+
+    가운데 값은 10분이 끝났는지, 마지막 값은 그 칸을 눌렀을 때 찾아갈 판입니다.
 
     사용자 요청 2026-12-08: "tc들어간 판은 표시가 됐으면 … 5번판 tc몇분 혹은 건조몇분 이런식으로 판추가,완료판 위에".
     10분이 가는 판과, 끝났는데 아직 버튼을 누르지 않은 판만 적습니다(판의 순서대로). 포장완료된 판은 뺍니다(판도 알리지 않으므로)."""
@@ -122,10 +124,10 @@ def tc_strip_items(plates, moment=None):
             continue
         name = plate_title(plate) + ('' if plate.get('type') == 'cnt' else '판') + ' · ' + ('TC' if step == 1 else '건조')
         if kind == 'alarm':
-            items.append((name + ' 끝', True))
+            items.append((name + ' 끝', True, plate.get('id')))
         else:
             seconds = min(TC_SECONDS, int(left) + (1 if left > int(left) else 0))
-            items.append((name + ' {}분 남음'.format((seconds + 59) // 60), False))
+            items.append((name + ' {}분 남음'.format((seconds + 59) // 60), False, plate.get('id')))
     return items
 
 def monitor_work_area(window, primary=False):
@@ -1975,7 +1977,8 @@ class App(tk.Tk):
         """판 추가 버튼 바로 위의 TC 현황 줄: TC·건조가 가는 판을 "5번판 · TC 8분 남음"처럼 적습니다(사용자 요청 2026-12-08).
 
         많아야 두 판이 같이 들어가므로("어짜피 최대 2판 들어가 있을거라 2개 꽉차게") 한 줄에 둘씩 폭을 꽉 채우고, 하나뿐이면
-        그 하나가 줄을 다 씁니다. 적을 판이 없으면 줄을 감춥니다. 색은 판과 같습니다(가는 중 하늘 · 끝남 빨강). 보기만 하는 줄입니다."""
+        그 하나가 줄을 다 씁니다. 적을 판이 없으면 줄을 감춥니다. 색은 판과 같습니다(가는 중 하늘 · 끝남 빨강).
+        칸을 누르면 그 판이 판 목록의 가운데에 오게 옮겨 갑니다(show_tc_plate). 판의 내용은 바꾸지 않습니다."""
         try:
             strip=getattr(self,'tc_strip',None)
             if strip is None:
@@ -1992,10 +1995,12 @@ class App(tk.Tk):
             for widget in strip.winfo_children():widget.destroy()
             if not items:strip.pack_forget();return
             for column in (0,1):strip.columnconfigure(column,weight=1,uniform='tc_strip')
-            for index,(text,ended) in enumerate(items):
+            for index,(text,ended,pid) in enumerate(items):
                 alone=index==len(items)-1 and index%2==0
-                tk.Label(strip,text=text,bg=TC_ALARM if ended else TC_COLOR,fg=TC_ALARM_TEXT if ended else TC_TEXT,
-                         font=self.tc_strip_font,padx=4,pady=2).grid(row=index//2,column=index%2,columnspan=2 if alone else 1,sticky='ew',padx=1,pady=1)
+                cell=tk.Label(strip,text=text,bg=TC_ALARM if ended else TC_COLOR,fg=TC_ALARM_TEXT if ended else TC_TEXT,
+                              font=self.tc_strip_font,padx=4,pady=2,cursor='hand2')
+                cell.grid(row=index//2,column=index%2,columnspan=2 if alone else 1,sticky='ew',padx=1,pady=1)
+                cell.bind('<Button-1>',lambda e,target=pid:self.show_tc_plate(target))
             if not strip.winfo_manager():strip.pack(side='bottom',fill='x',padx=2,pady=(2,0),after=self.tc_strip_after)
             self.fit_tc_strip()
         except tk.TclError:pass     # 닫히는 중
@@ -2007,14 +2012,29 @@ class App(tk.Tk):
             strip=self.tc_strip;items=self.tc_strip_look or [];labels=strip.winfo_children()
             if len(labels)!=len(items) or not items:return
             width=strip.winfo_width()
-            texts=[text for text,ended in items]
+            texts=[item[0] for item in items]
             for shorten in (lambda t:t,lambda t:t.replace(' 남음',''),lambda t:t.replace(' 남음','').replace(' · ',' ')):
-                texts=[shorten(text) for text,ended in items]
+                texts=[shorten(item[0]) for item in items]
                 if all(self.tc_strip_font.measure(text)+2*4+2<=(width if int(label.grid_info()['columnspan'])==2 else width//2)-2
                        for text,label in zip(texts,labels)):break
             for text,label in zip(texts,labels):
                 if label.cget('text')!=text:label.configure(text=text)
         except (tk.TclError,AttributeError,KeyError,ValueError):pass
+    def show_tc_plate(self,pid):
+        """현황 줄의 칸을 눌렀을 때: 그 판이 판 목록의 가운데에 오게 옮깁니다(사용자 요청 2026-12-08: "알람 누르면 그 판이 중심에
+        있게 위치 이동하는 기능도"). 판이 보이는 곳보다 길면 판의 머리(제목 줄)를 맨 위에 맞춥니다. 맨 위·맨 아래의 판처럼
+        가운데까지 올 수 없는 판은 갈 수 있는 데까지만 갑니다. 보는 자리만 옮기고 판의 내용·선택은 건드리지 않습니다."""
+        card=self.cards.get(pid)
+        if card is None:return           # 그 사이에 지워진 판 · 다른 날짜를 연 뒤
+        try:
+            self.update_idletasks();self.update_plate_scroll()
+            frame=card['frame'];view=self.canvas.winfo_height()
+            region=self.canvas.cget('scrollregion').split()
+            if len(region)!=4 or float(region[3])<=view:return     # 판이 다 보이면 옮길 것이 없음
+            height=frame.winfo_height()
+            top=frame.winfo_y()-3 if height>=view else frame.winfo_y()+height/2-view/2
+            self.canvas.yview_moveto(max(0,top)/float(region[3]))
+        except (tk.TclError,ValueError):pass
     def check_tc_next(self,moment=None):
         """이 PC에서 마지막으로 1차TC를 누르고 2시간이 지나면 '판 추가 투입 요망' 팝업을 띄웁니다. 이 PC에서 1차TC를 누른 판만 봅니다.
 

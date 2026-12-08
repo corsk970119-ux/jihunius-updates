@@ -9,6 +9,8 @@
 - 판 추가 버튼 위에 TC 현황 줄(사용자 요청 2026-12-08: "tc들어간 판은 표시가 됐으면 … 5번판 tc몇분 혹은 건조몇분
   이런식으로 판추가,완료판 위에", "건조중인 판 없으면 안뜨고 있으면 판순서대로"): 가는 판은 "5번판 · TC 8분 남음"(하늘),
   10분이 끝나고 아직 누르지 않은 판은 "4번판 · 건조 끝"(빨강). 한 줄에 둘씩 폭을 꽉 채움("최대 2판 … 2개 꽉차게").
+  칸을 누르면 그 판이 판 목록의 가운데에 오게 옮겨 감(사용자 요청 2026-12-08: "알람 누르면 그 판이 중심에 있게 위치
+  이동하는 기능도 추가하자").
 - 10분이 가는 중에 한 번 더 누르면 그 과정이 끝남(취소가 아님).
 - TC 판은 하늘. 투입(노랑)·포장완료(초록)와 그 버튼들은 그대로.
 - 색은 일의 순서(TC세척 → 투입 → 포장완료)에서 뒤쪽 것이 먼저: 투입을 누르면 노랑, 포장완료면 초록.
@@ -138,8 +140,11 @@ class StageTests(unittest.TestCase):
     def test_status_line_lists_running_and_finished_plates_in_plate_order(self):
         # 사용자 요청 2026-12-08: "5번판 tc몇분 혹은 건조몇분 이런식으로", "건조중인 판 없으면 안뜨고 있으면 판순서대로".
         at = lambda seconds: self.at(seconds).isoformat(timespec='seconds')
-        items = lambda *plates: self.m.tc_strip_items(list(plates), self.moment)
+        items = lambda *plates: [item[:2] for item in self.m.tc_strip_items(list(plates), self.moment)]
         self.assertEqual(items(), [])
+        self.assertEqual(self.m.tc_strip_items([{'id': 'a', 'number': 1}, {'id': 'b', 'number': 2, 'tc': {'step': 1, 'at': at(600)}},
+                                                {'id': 'c', 'number': 3, 'tc': {'step': 2, 'at': at(30)}}], self.moment),
+                         [('2번판 · TC 끝', True, 'b'), ('3번판 · 건조 10분 남음', False, 'c')])                         # 칸마다 눌렀을 때 찾아갈 판
         self.assertEqual(items({'number': 1}, {'number': 2, 'put': at(50)}, {'number': 3, 'tc': None}), [])           # TC에 들어간 판이 없으면 없음
         self.assertEqual(items({'number': 7, 'tc': {'step': 2, 'at': at(439)}}, {'number': 6},
                                {'number': 5, 'tc': {'step': 1, 'at': at(168)}}),
@@ -646,6 +651,65 @@ class ScreenTests(unittest.TestCase):
         other = self.launch(ended, settings={})
         other.geometry('280x940'); other.tick_tc(); other.update()
         self.assertEqual(self.strip(other), [('6번판 · TC 끝', RED)])                                        # 짧은 글자는 그대로
+
+    def middle_gap(self, app, value):
+        """판의 가운데가 판 목록(보이는 곳)의 가운데에서 얼마나 떨어져 있는지(픽셀, 아래쪽이 +)."""
+        frame = self.card(app, value)['frame']
+        return (frame.winfo_rooty() + frame.winfo_height() / 2) - (app.canvas.winfo_rooty() + app.canvas.winfo_height() / 2)
+
+    def click_cell(self, app, text):
+        cell = next(w for w in app.tc_strip.winfo_children() if w.cget('text') == text)
+        cell.event_generate('<Button-1>', x=5, y=5); app.update()
+
+    def test_clicking_a_status_cell_brings_that_plate_to_the_middle_of_the_list(self):
+        # 사용자 요청 2026-12-08: "그 밑에 알람 누르면 그 판이 중심에 있게 위치 이동하는 기능도 추가하자".
+        plates = [plate(n, cells=6) for n in range(1, 13)]
+        top, middle, low, last = plates[0], plates[5], plates[8], plates[11]
+        for value, tc in ((top, {'step': 1, 'at': ago(100)}), (middle, {'step': 2, 'at': ago(100)}), (low, {'step': 1, 'at': ago(600)}),
+                          (last, {'step': 1, 'at': ago(100)})):
+            value['tc'] = tc
+        app = self.launch(*plates)
+        app.tick_tc(); app.update()
+        self.assertEqual([text for text, color in self.strip(app)], ['1번판 · TC 9분 남음', '6번판 · 건조 9분 남음', '9번판 · TC 끝', '12번판 · TC 9분 남음'])
+        self.assertEqual({w.cget('cursor') for w in app.tc_strip.winfo_children()}, {'hand2'})               # 누를 수 있는 칸
+        view = app.canvas.winfo_height()
+        self.assertGreater(app.gridframe.winfo_height(), 2 * view)                                           # 한 화면에 다 들어오지 않는 날
+        self.assertEqual(app.canvas.yview()[0], 0.0)
+        self.assertGreater(self.middle_gap(app, middle), view / 2)                                           # 6번 판은 화면 아래에 있어 안 보임
+        before = (copy.deepcopy(app.data), list(self.sent), app.edit)
+        self.click_cell(app, '6번판 · 건조 9분 남음')
+        self.assertLessEqual(abs(self.middle_gap(app, middle)), 2)                                           # 그 판이 판 목록의 가운데로
+        self.click_cell(app, '9번판 · TC 끝')                                                                # 끝난 판(빨강 칸)도 같음
+        self.assertLessEqual(abs(self.middle_gap(app, low)), 2)
+        self.click_cell(app, '9번판 · TC 끝')
+        self.assertLessEqual(abs(self.middle_gap(app, low)), 2)                                              # 다시 눌러도 그 자리
+        self.click_cell(app, '1번판 · TC 9분 남음')
+        self.assertEqual(app.canvas.yview()[0], 0.0)                                                         # 맨 위의 판: 갈 수 있는 데까지(맨 위)
+        self.assertGreaterEqual(self.card(app, top)['frame'].winfo_rooty(), app.canvas.winfo_rooty())
+        self.click_cell(app, '12번판 · TC 9분 남음')
+        frame = self.card(app, last)['frame']
+        self.assertGreaterEqual(frame.winfo_rooty(), app.canvas.winfo_rooty())                               # 맨 아래의 판: 통째로 보임
+        self.assertLessEqual(frame.winfo_rooty() + frame.winfo_height(), app.canvas.winfo_rooty() + view)
+        self.assertEqual(app.canvas.yview()[1], 1.0)                                                         # 갈 수 있는 데까지(맨 아래)
+        self.assertEqual((app.data, self.sent, app.edit), before)                                            # 보는 자리만 옮김: 저장·편집 없음
+        self.assertEqual(self.windows(app), [])
+        shown = app.canvas.yview()
+        app.show_tc_plate('없는 판'); app.update()                                                           # 그 사이에 지워진 판
+        self.assertEqual(app.canvas.yview(), shown)
+
+    def test_clicking_a_status_cell_leaves_a_short_list_alone_and_tops_a_plate_taller_than_the_view(self):
+        short = plate(4, tc={'step': 1, 'at': ago(100)})
+        app = self.launch(plate(3), short)
+        app.tick_tc(); app.update()
+        self.click_cell(app, '4번판 · TC 9분 남음')
+        self.assertEqual(app.canvas.yview(), (0.0, 1.0))                                                     # 판이 다 보이는 날: 옮길 것이 없음
+        tall = plate(8, tc={'step': 1, 'at': ago(100)}, cells=70)
+        other = self.launch(plate(7, cells=20), tall, plate(9, cells=20), settings={})
+        other.tick_tc(); other.update()
+        frame = self.card(other, tall)['frame']
+        self.assertGreater(frame.winfo_height(), other.canvas.winfo_height())
+        self.click_cell(other, '8번판 · TC 9분 남음')
+        self.assertLessEqual(abs(frame.winfo_rooty() - other.canvas.winfo_rooty()), 4)                       # 보이는 곳보다 긴 판: 제목 줄이 맨 위
 
     def test_status_line_ignores_the_popup_copy_of_a_plate(self):
         value = plate(4, tc={'step': 1, 'at': ago(100)})
