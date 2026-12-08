@@ -76,9 +76,13 @@ def approved_stl_period_hint(text):
 # - 기존 정의에 더한 것: App.__init__ 의 self.start_tc(), make_card 의 self.add_tc_button(pid), paint_card 의
 #   self.paint_tc(card,p), apply_op 의 `elif kind == 'tc'` 갈래, describe_operation 의 이름표 한 칸('tc').
 # 투입·포장완료·칸 편집·저장·되돌리기 등 기존 동작은 그대로 기준본에 고정돼 있다. 새 동작은 tests/test_wash_tc.py가 확인한다.
-WASH_TC_FUNCTIONS={'tc_stage','tc_button_text','tc_alarm_text','monitor_work_area','show_toast_noactivate','tc_alarm_sound','this_pc'}
-WASH_TC_METHODS={'start_tc','add_tc_button','paint_tc','press_tc','tick_tc','show_tc_alarm','dismiss_tc_alarm','widen_for_tc',
-                 'check_tc_next','show_tc_next','close_tc_next'}   # 뒤의 셋: 1차TC 2시간 뒤 '판 추가 투입' 팝업(2026-12-04 요청)
+# Approved 2026-12-08 (사용자: "tc들어간 판은 표시가 됐으면 … 5번판 tc몇분 혹은 건조몇분 이런식으로 판추가,완료판 위에",
+# "호기 알람처럼 카톡알람처럼 뜨는건 없어도 될듯 이거 보면 되니까"): 판 추가 버튼 위의 TC 현황 줄 — 새 함수 tc_strip_items ·
+# 새 메서드 paint_tc_strip(tick_tc 가 부름) · fit_tc_strip(좁은 창에서 글자 줄이기). 10분 알림창(tc_alarm_text · show_tc_alarm · dismiss_tc_alarm)은 없앴다.
+# 둘 다 TC의 정의 안에서만 바뀌었고 기존 정의는 건드리지 않았다.
+WASH_TC_FUNCTIONS={'tc_stage','tc_button_text','monitor_work_area','show_toast_noactivate','tc_alarm_sound','this_pc','tc_strip_items'}
+WASH_TC_METHODS={'start_tc','add_tc_button','paint_tc','press_tc','tick_tc','widen_for_tc',
+                 'check_tc_next','show_tc_next','close_tc_next','paint_tc_strip','fit_tc_strip'}   # 뒤의 셋: 1차TC 2시간 뒤 '판 추가 투입' 팝업(2026-12-04 요청)
 WASH_TC_HOOKS={'start_tc','add_tc_button','paint_tc'}
 
 def approved_reader_limits(text):

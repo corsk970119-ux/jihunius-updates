@@ -37,9 +37,11 @@ def now():
 # ── TC (사용자 요청 2026-12-04) ──────────────────────────────────────────────────────
 # 판마다 버튼 하나(투입 왼쪽)로 1차TC → 1차건조를 차례로 넘깁니다. 2026-12-04에는 그 뒤에 2차TC → 2차건조까지 있었고
 # 2026-12-07에 2차를 없앴습니다(사용자: "2차세척 관련 기능은 없애줘 앞으로 1차 tc 1차 건조만 할듯"). 과정마다 10분이고,
-# 10분이 끝나면 그 판이 빨강으로 깜빡이며 알림이 뜹니다. 버튼 글자·남은 시간·판 색·깜빡임(현황)은 세척일보를 켠
-# 모든 PC에 같이 보이고, 알림창과 소리는 그 과정을 시작한(버튼을 누른) PC에만 뜹니다(사용자 요청 2026-12-07:
+# 10분이 끝나면 그 판이 빨강으로 깜빡이고 알림음이 한 번 납니다. 버튼 글자·남은 시간·판 색·깜빡임(현황)은 세척일보를 켠
+# 모든 PC에 같이 보이고, 알림음은 그 과정을 시작한(버튼을 누른) PC에서만 납니다(사용자 요청 2026-12-07:
 # "현황은 양쪽pc공유하되 알람은 누른 pc에서만" — 2026-12-04에는 "알람은 그냥 다뜨게해줘"였던 것을 바꿈).
+# 화면 오른쪽 아래에 뜨던 10분 알림창은 2026-12-08에 없앴습니다(사용자: "호기 알람처럼 카톡알람처럼 뜨는건 없어도 될듯
+# 이거 보면 되니까") — 대신 판 추가 버튼 위의 TC 현황 줄(tc_strip_items · paint_tc_strip)에 가는 판과 끝난 판이 보입니다.
 # 그래서 과정을 시작할 때마다 누른 PC 이름을 'tc'에 함께 적습니다. PC 이름이 적히지 않은 과정(이 버전 전의
 # 프로그램이 시작한 것)은 어느 PC의 것인지 알 수 없으므로 전처럼 모든 PC에서 알립니다.
 # 버튼: 알람이 뜬 뒤에 누르면 다음 과정 시작, 10분이 가는 중에 한 번 더 누르면 그 과정이 끝납니다(취소가 아님 —
@@ -56,9 +58,7 @@ TC_SECONDS = 600
 TC_COLOR, TC_TEXT = '#8ec5f2', '#14213a'     # TC 판은 하늘("1차건조 하늘색"). 2차의 보라는 2차와 함께 없앰
 TC_BUTTON = '#3f5a76'                         # 남은 시간이 가는 동안의 버튼 색(판 색을 어둡게 한 것)
 TC_ALARM, TC_ALARM_TEXT = '#c62f2f', '#ffffff'
-TC_FRESH_SECONDS = 60    # 끝난 지 이보다 오래된 것은 깜빡이기만 하고 알림창·소리는 내지 않음(프로그램을 늦게 켰을 때)
-TC_TOAST_MS = 10000      # 알림창이 떠 있는 시간. 판의 깜빡임은 버튼을 누를 때까지 계속됩니다.
-TC_TOAST_RAISE = 100     # 메인 창의 머신 알림(같은 구석)과 겹치지 않게 그만큼 위에 띄움
+TC_FRESH_SECONDS = 60    # 끝난 지 이보다 오래된 것은 깜빡이기만 하고 알림음은 내지 않음(프로그램을 늦게 켰을 때)
 # 판 추가 투입 알람(사용자 요청 2026-12-04: "1차TC 시간에서 2시간 딱 지나면 판 추가로 넣으라고 팝업 알람"):
 # 1차TC를 누르고 2시간이 지나면 그 1차TC를 누른 PC의 화면 가운데에 "판 투입 2시간 경과 · 판 추가 투입 요망" 팝업이 뜹니다.
 # 다음 판을 넣을 때를 알리는 것이라 그 판의 투입·포장완료와는 상관없고, 판 색·깜빡임·10분 알람은 건드리지 않습니다
@@ -110,15 +110,23 @@ def tc_button_text(kind, step, left):
         return 'TC 취소'                     # 다 끝난 판: 한 번 더 누르면 TC 기록을 지움(투입의 '취소'와 같은 자리)
     return TC_STEPS[step] if step < TC_LAST else 'TC 완료'
 
-def tc_alarm_text(plate, step):
-    """알림창에 쓰는 두 줄: ('4번 판 · 1차TC 10분 끝', '14:09에 시작 · 다음은 1차건조')"""
-    try:
-        started = datetime.fromisoformat(plate['tc']['at']).strftime('%H:%M') + '에 시작 · '
-    except (KeyError, TypeError, ValueError):
-        started = ''
-    title = plate_title(plate) + (' 판' if plate.get('type') not in ('cnt', 'complete') else '')
-    return (title + ' · ' + TC_STEPS[step - 1] + ' 10분 끝',
-            started + ('다음은 ' + TC_STEPS[step] if step < TC_LAST else 'TC 버튼을 누르면 끝'))
+def tc_strip_items(plates, moment=None):
+    """판 추가 버튼 위의 TC 현황 줄에 적을 것: [('5번판 · TC 8분 남음', False), ('4번판 · 건조 끝', True)] — 뒤의 값은 10분이 끝났는지.
+
+    사용자 요청 2026-12-08: "tc들어간 판은 표시가 됐으면 … 5번판 tc몇분 혹은 건조몇분 이런식으로 판추가,완료판 위에".
+    10분이 가는 판과, 끝났는데 아직 버튼을 누르지 않은 판만 적습니다(판의 순서대로). 포장완료된 판은 뺍니다(판도 알리지 않으므로)."""
+    items = []
+    for plate in plates:
+        kind, step, left = tc_stage(plate, moment)
+        if kind not in ('run', 'alarm') or plate.get('washed'):
+            continue
+        name = plate_title(plate) + ('' if plate.get('type') == 'cnt' else '판') + ' · ' + ('TC' if step == 1 else '건조')
+        if kind == 'alarm':
+            items.append((name + ' 끝', True))
+        else:
+            seconds = min(TC_SECONDS, int(left) + (1 if left > int(left) else 0))
+            items.append((name + ' {}분 남음'.format((seconds + 59) // 60), False))
+    return items
 
 def monitor_work_area(window, primary=False):
     """창이 놓인 모니터(primary=True 면 주모니터)의 작업 영역 (left, top, right, bottom)."""
@@ -147,7 +155,7 @@ def monitor_work_area(window, primary=False):
     return r.left, r.top, r.right, r.bottom
 
 def show_toast_noactivate(dialog, x, y, width, height):
-    """알림창을 띄우되 쓰던 창의 입력을 빼앗지 않습니다(메인 창의 머신 알림과 같은 방법)."""
+    """창을 띄우되 쓰던 창의 입력을 빼앗지 않습니다(메인 창의 머신 알림과 같은 방법). 1차TC 2시간 뒤 팝업이 씁니다."""
     dialog.geometry('{}x{}+{}+{}'.format(width, height, max(0, x), max(0, y)))
     dialog.update_idletasks()
     if os.name != 'nt':
@@ -180,7 +188,7 @@ def show_toast_noactivate(dialog, x, y, width, height):
         raise ctypes.WinError(ctypes.get_last_error())
 
 def tc_alarm_sound():
-    """알림 소리 한 번(Windows 알림음). 소리를 낼 수 없어도 알림창과 깜빡임은 그대로입니다."""
+    """알림 소리 한 번(Windows 알림음). 소리를 낼 수 없어도 판의 깜빡임과 TC 현황 줄은 그대로입니다."""
     if os.name != 'nt':
         return
     try:
@@ -688,7 +696,7 @@ def apply_op(data, op):
         elif op.get('end'): plate['tc'] = dict(plate['tc'], end=now())
         else:
             plate['tc'] = {'step': int(op['step']), 'at': now()}
-            if op.get('pc'): plate['tc']['pc'] = str(op['pc'])     # 이 과정을 시작한 PC: 10분 알림창·소리가 뜰 곳
+            if op.get('pc'): plate['tc']['pc'] = str(op['pc'])     # 이 과정을 시작한 PC: 10분 알림음이 날 곳
             if plate['tc']['step'] == 1:     # 1차TC를 누른 시각과 PC: 2시간 뒤 '판 추가 투입' 알람의 기준
                 plate['tc_first'] = {'at': plate['tc']['at'], 'pc': str(op.get('pc') or '')}
     elif kind == 'delete':
@@ -1873,7 +1881,7 @@ class App(tk.Tk):
     # ── TC ── 설명은 파일 위쪽 TC_STEPS 머리말 ─────────────────────────────────────────
     def start_tc(self):
         """TC에 쓰는 값들을 마련하고 반 초마다 도는 시계(tick_tc)를 겁니다. 화면을 만들기 전에 부릅니다."""
-        self.tc_alerted=set();self.tc_toast=None;self.tc_toast_timer=None;self.tc_flash=False;self.tc_pressed={}
+        self.tc_alerted=set();self.tc_flash=False;self.tc_pressed={}
         self.tc_pc=this_pc();self.tc_next_wait={};self.tc_next_lines=[];self.tc_next_window=None
         font=tkfont.Font(font=('맑은 고딕',8))
         # 글자가 바뀌어도 버튼 폭이 흔들리지 않게 가장 긴 글자("건조 00:00")에 맞춰 둡니다.
@@ -1940,13 +1948,13 @@ class App(tk.Tk):
         if 'step' in op:op['pc']=self.tc_pc                              # 이 과정을 시작한 PC(10분 알람 · 1차TC는 2시간 뒤 알람도 여기에만)
         if self.send(op):self.tc_pressed[p['id']]=pressed
     def tick_tc(self):
-        """반 초마다: 남은 시간을 고쳐 쓰고, 10분이 끝난 판을 깜빡이고, 방금 끝난 판은 알림창과 소리로 알립니다.
+        """반 초마다: 남은 시간과 TC 현황 줄을 고쳐 쓰고, 10분이 끝난 판을 깜빡이고, 방금 끝난 판이 있으면 알림음을 한 번 냅니다.
 
-        깜빡임은 모든 PC에서, 알림창과 소리는 그 과정을 시작한 PC에서만(시작한 PC가 적혀 있지 않으면 전처럼 모든 PC에서)."""
+        깜빡임과 현황 줄은 모든 PC에서, 알림음은 그 과정을 시작한 PC에서만(시작한 PC가 적혀 있지 않으면 전처럼 모든 PC에서)."""
         if self.closing:return
         try:
             self.tc_flash=not self.tc_flash
-            moment=datetime.now().astimezone();due=[]
+            moment=datetime.now().astimezone();due=False
             for key,card in list(self.cards.items()):
                 p=card['plate'];kind,step,left=tc_stage(p,moment)
                 if kind not in ('run','alarm'):continue
@@ -1957,49 +1965,56 @@ class App(tk.Tk):
                     if mark not in self.tc_alerted:
                         self.tc_alerted.add(mark)
                         starter=p['tc'].get('pc')
-                        if (not starter or starter==self.tc_pc) and -left<=TC_FRESH_SECONDS:due.append(tc_alarm_text(p,step))
-            if due:self.show_tc_alarm(due)
+                        if (not starter or starter==self.tc_pc) and -left<=TC_FRESH_SECONDS:due=True
+            if due:tc_alarm_sound()
+            self.paint_tc_strip(moment)
             self.check_tc_next(moment)
         finally:
             self.after(500,self.tick_tc)
-    def show_tc_alarm(self,lines):
-        """주모니터 오른쪽 아래의 빨강 알림창과 소리 한 번. 알림창을 띄우지 못해도 판의 깜빡임은 그대로입니다."""
-        self.dismiss_tc_alarm()
-        dialog=None
+    def paint_tc_strip(self,moment=None):
+        """판 추가 버튼 바로 위의 TC 현황 줄: TC·건조가 가는 판을 "5번판 · TC 8분 남음"처럼 적습니다(사용자 요청 2026-12-08).
+
+        많아야 두 판이 같이 들어가므로("어짜피 최대 2판 들어가 있을거라 2개 꽉차게") 한 줄에 둘씩 폭을 꽉 채우고, 하나뿐이면
+        그 하나가 줄을 다 씁니다. 적을 판이 없으면 줄을 감춥니다. 색은 판과 같습니다(가는 중 하늘 · 끝남 빨강). 보기만 하는 줄입니다."""
         try:
-            left,top,right,bottom=monitor_work_area(self,primary=True)
-            width=min(300,right-left-24)
-            dialog=tk.Toplevel(self);dialog.withdraw();dialog.overrideredirect(True);dialog.configure(bg=TC_ALARM)
-            frame=tk.Frame(dialog,bg=TC_ALARM,padx=10,pady=8);frame.pack(fill='both',expand=True,padx=1,pady=1)
-            header=tk.Frame(frame,bg=TC_ALARM);header.pack(fill='x')
-            tk.Label(header,text='지후니우스 · 세척일보',bg=TC_ALARM,fg=TC_ALARM_TEXT,font=('맑은 고딕',9)).pack(side='left')
-            tk.Button(header,text='×',command=self.dismiss_tc_alarm,bg=TC_ALARM,fg=TC_ALARM_TEXT,activebackground=TC_ALARM,
-                      activeforeground=TC_ALARM_TEXT,relief='flat',bd=0,takefocus=False,font=('맑은 고딕',10)).pack(side='right')
-            for title,body in lines:
-                for text,size in ((title,11),(body,9)):
-                    label=tk.Label(frame,text=text,bg=TC_ALARM,fg=TC_ALARM_TEXT,font=('맑은 고딕',size,'bold' if size==11 else 'normal'),
-                                   wraplength=width-28,justify='left',anchor='w')
-                    label.pack(fill='x',pady=(5 if size==11 else 2,0))
-                    label.bind('<Button-1>',lambda e:self.dismiss_tc_alarm())
-            dialog.update_idletasks()
-            height=dialog.winfo_reqheight()
-            show_toast_noactivate(dialog,right-width-12,max(top+12,bottom-height-12-TC_TOAST_RAISE),width,height)
-            self.tc_toast=dialog
-            self.tc_toast_timer=self.after(TC_TOAST_MS,self.dismiss_tc_alarm)
-        except Exception:     # 알림창은 덤입니다: 어떤 까닭으로든 띄우지 못하면 소리와 판의 깜빡임만 남깁니다.
-            if dialog is not None:
-                try:dialog.destroy()
-                except tk.TclError:pass
-        tc_alarm_sound()
-    def dismiss_tc_alarm(self):
-        timer,self.tc_toast_timer=self.tc_toast_timer,None
-        if timer is not None:
-            try:self.after_cancel(timer)
-            except tk.TclError:pass
-        toast,self.tc_toast=self.tc_toast,None
-        if toast is not None:
-            try:toast.destroy()
-            except tk.TclError:pass
+            strip=getattr(self,'tc_strip',None)
+            if strip is None:
+                host=getattr(self,'work_panes',None)
+                actions=next((w for w in host.winfo_children() if any(isinstance(b,RoundedButton) and b.options['text']=='＋ 판 추가'
+                              for b in w.winfo_children())),None) if host is not None else None
+                if actions is None:return
+                strip=self.tc_strip=tk.Frame(host,bg=BG);self.tc_strip_look=None;self.tc_strip_after=actions
+                self.tc_strip_font=tkfont.Font(font=('맑은 고딕',9,'bold'))
+                strip.bind('<Configure>',lambda e:self.fit_tc_strip() if e.widget==strip else None)
+            items=tc_strip_items([card['plate'] for key,card in self.cards.items() if not key.startswith('popup:')],moment)
+            if items==self.tc_strip_look:return
+            self.tc_strip_look=items
+            for widget in strip.winfo_children():widget.destroy()
+            if not items:strip.pack_forget();return
+            for column in (0,1):strip.columnconfigure(column,weight=1,uniform='tc_strip')
+            for index,(text,ended) in enumerate(items):
+                alone=index==len(items)-1 and index%2==0
+                tk.Label(strip,text=text,bg=TC_ALARM if ended else TC_COLOR,fg=TC_ALARM_TEXT if ended else TC_TEXT,
+                         font=self.tc_strip_font,padx=4,pady=2).grid(row=index//2,column=index%2,columnspan=2 if alone else 1,sticky='ew',padx=1,pady=1)
+            if not strip.winfo_manager():strip.pack(side='bottom',fill='x',padx=2,pady=(2,0),after=self.tc_strip_after)
+            self.fit_tc_strip()
+        except tk.TclError:pass     # 닫히는 중
+    def fit_tc_strip(self):
+        """현황 줄의 글자가 칸보다 길면(창을 좁게 쓸 때) 잘리지 않게 줄여 씁니다: "5번판 · TC 8분 남음" → "5번판 · TC 8분" → "5번판 TC 8분".
+
+        칸마다 따로 줄이면 들쭉날쭉하므로 모든 칸이 들어가는 가장 긴 꼴 하나로 맞춥니다. 창 폭이 바뀔 때마다 다시 봅니다."""
+        try:
+            strip=self.tc_strip;items=self.tc_strip_look or [];labels=strip.winfo_children()
+            if len(labels)!=len(items) or not items:return
+            width=strip.winfo_width()
+            texts=[text for text,ended in items]
+            for shorten in (lambda t:t,lambda t:t.replace(' 남음',''),lambda t:t.replace(' 남음','').replace(' · ',' ')):
+                texts=[shorten(text) for text,ended in items]
+                if all(self.tc_strip_font.measure(text)+2*4+2<=(width if int(label.grid_info()['columnspan'])==2 else width//2)-2
+                       for text,label in zip(texts,labels)):break
+            for text,label in zip(texts,labels):
+                if label.cget('text')!=text:label.configure(text=text)
+        except (tk.TclError,AttributeError,KeyError,ValueError):pass
     def check_tc_next(self,moment=None):
         """이 PC에서 마지막으로 1차TC를 누르고 2시간이 지나면 '판 추가 투입 요망' 팝업을 띄웁니다. 이 PC에서 1차TC를 누른 판만 봅니다.
 
