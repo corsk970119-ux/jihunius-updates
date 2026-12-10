@@ -138,6 +138,8 @@ CNT_IMPORT_BUTTON = "CNT 가져오기 → G:"
 CNT_NUMBER_TITLE = "CNT 번호"
 CNC_NUMBER_TITLE = "프로그램 번호"
 CNT_EMPTY_LABEL = "O번호 파일 비우기"
+# 비우기를 눌러도 지우지 않고 남겨 두는 번호(사용자 요청 2026-12-10: "1113은 안지우고 그냥 냅두게").
+CNT_KEEP_NUMBERS = ("1113",)
 CNT_END_POSITION_LIMIT = 15.0
 CNT_WAIT_STATUS = "G:\\ 연결 대기"
 # '@932 = 8.5 (End Position)'. 본문의 'X40.-@932'나 '@933=@932+4.55'는 @932 바로 뒤에 = 이 없어 걸리지 않습니다.
@@ -2017,6 +2019,11 @@ def is_cnt_program_name(name):
     return re.fullmatch(r"[oO][0-9]{4}", str(name)) is not None
 
 
+def is_cnt_kept_name(name):
+    """CNT 비우기가 남겨 두는 파일(O1113)."""
+    return is_cnt_program_name(name) and str(name)[1:] in CNT_KEEP_NUMBERS
+
+
 def cnt_end_positions(raw):
     """프로그램 안의 '@932 = 값' 대입을 모두 찾아 값을 돌려줍니다. 숫자로 읽을 수 없는 대입은 None."""
     values = []
@@ -2126,23 +2133,29 @@ def run_cnt_batch(roots, destination, numbers, chooser=None, popup=True):
 
 
 def empty_cnt_programs(destination):
-    """CNT 탭의 비우기: 드라이브 바로 아래의 O5001 꼴 파일만 지웁니다. 폴더와 다른 파일은 그대로 둡니다."""
+    """CNT 탭의 비우기: 드라이브 바로 아래의 O5001 꼴 파일만 지웁니다. 폴더와 다른 파일은 그대로 둡니다.
+
+    O1113(CNT_KEEP_NUMBERS)은 O번호 파일이어도 지우지 않고 남겨 둡니다."""
     destination = Path(destination).resolve()
     validate_fixed_destination(destination, CNT_DESTINATION_CANDIDATES)
     if not destination.is_dir():
         raise WorkError("저장 드라이브를 찾을 수 없습니다: {}".format(destination))
     print("{} 대상: {}".format(CNT_EMPTY_LABEL, destination))
     with os.scandir(destination) as entries:
-        names = sorted(entry.name for entry in entries
+        found = sorted(entry.name for entry in entries
                        if is_cnt_program_name(entry.name) and entry.is_file(follow_symlinks=False)
                        and not is_link(destination / entry.name))
+    kept = [name for name in found if is_cnt_kept_name(name)]
+    names = [name for name in found if not is_cnt_kept_name(name)]
+    if kept:
+        print("남겨 둠: {}".format(", ".join(kept)))
     if not names:
         print("지울 O번호 파일이 없습니다.")
         return {"cleared_entries": 0}
     deleted, errors = [], []
     for name in names:
-        # 지우기 직전에 한 번 더 이름을 확인합니다(O + 숫자 4자리가 아닌 것은 손대지 않음).
-        if not is_cnt_program_name(name):
+        # 지우기 직전에 한 번 더 이름을 확인합니다(O + 숫자 4자리가 아닌 것과 남겨 둘 번호는 손대지 않음).
+        if not is_cnt_program_name(name) or is_cnt_kept_name(name):
             continue
         try:
             (destination / name).unlink()
@@ -6462,7 +6475,7 @@ class IntegrationApp:
 
 
 
-SUITE_APP_VERSION = '2026.12.10.2'
+SUITE_APP_VERSION = '2026.12.10.3'
 SUITE_UPDATE_PROTOCOL = 1
 SuiteUpdater = ...  # build: tools/build_app.py
 def suite_update_marker():

@@ -5,6 +5,7 @@
 - 입력한 순서대로 연속가공.nc에 'M98 P5001' 줄을 적는다(사용자가 준 파일과 같은 모양).
 - '@932 = 8.5 (End Position)' 값이 15를 넘는 파일은 가공하면 안 되므로 넣지 않고 팝업으로 알린다(연속가공에서도 뺀다).
 - 가져오기는 아무것도 지우지 않는다. 비우기를 누를 때만 O5001 꼴의 파일을 지우고 폴더·다른 파일은 둔다.
+  O1113은 비우기를 눌러도 남긴다("1113은 안지우고 그냥 냅두게").
 - CNT 탭의 목록에는 O5001 꼴의 파일만 보인다.
 - CNC 탭의 동작은 예전 그대로다.
 """
@@ -147,6 +148,7 @@ class CntBatchTests(unittest.TestCase):
             (self.card / name).write_bytes(('keep ' + name).encode('utf-8'))
         for name in ('O5002', 'O9001', 'o9003'):
             (self.card / name).write_bytes(('old ' + name).encode('utf-8'))
+        (self.card / 'O1113').write_bytes(b'keep O1113')                         # 비우기를 눌러도 남기는 번호
 
     def test_files_go_in_unchanged_without_extension_and_the_list_follows_the_typed_order(self):
         m = self.m
@@ -294,8 +296,25 @@ class CntBatchTests(unittest.TestCase):
         self.assertTrue((self.card / 'CNT' / 'O7777').is_file())                 # 폴더 안의 것도 그대로
         for name in ('O5008.nc', '연속가공.nc', '연속가공', 'MAIN', 'MAIN.nc', '5001', 'O50011', '수정10.30.py'):
             self.assertTrue((self.card / name).is_file(), name)
+        self.assertEqual((self.card / 'O1113').read_bytes(), b'keep O1113')      # 1113은 O번호 파일이어도 남김
         self.assertEqual(m.empty_cnt_programs(self.card), {'cleared_entries': 0})  # 한 번 더 눌러도 그대로
         self.assertEqual(files(self.card), after)
+
+    def test_empty_keeps_o1113_in_either_letter_case_and_nothing_else(self):
+        m = self.m
+        self.assertEqual(m.CNT_KEEP_NUMBERS, ('1113',))
+        for name in ('O1113', 'o1113'):
+            self.assertTrue(m.is_cnt_kept_name(name), name)
+        for name in ('O1112', 'O1114', 'O0113', 'O1113.nc', '1113', 'O11130', 'O3111'):
+            self.assertFalse(m.is_cnt_kept_name(name), name)
+        for name in ('O1112', 'O1114', 'O5001'):
+            (self.card / name).write_bytes(b'x')
+        (self.card / 'o1113').write_bytes(b'keep me')
+        self.assertEqual(m.empty_cnt_programs(self.card), {'cleared_entries': 3})
+        self.assertEqual(tree(self.card), ['o1113'])
+        self.assertEqual((self.card / 'o1113').read_bytes(), b'keep me')
+        self.assertEqual(m.empty_cnt_programs(self.card), {'cleared_entries': 0})  # 1113만 남았을 때 눌러도 그대로
+        self.assertEqual(tree(self.card), ['o1113'])
 
     def test_empty_never_adds_the_cnc_modifier_script(self):
         m = self.m
