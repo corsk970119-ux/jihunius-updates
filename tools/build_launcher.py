@@ -2,6 +2,7 @@
 
     python tools/build_launcher.py                       apps/jihunius/app.pyw 를 넣어 build/지후니우스.exe 로
     python tools/build_launcher.py --app releases/jihunius/2026.11.24.1/app.pyw --output 어딘가/지후니우스.exe
+    python tools/build_launcher.py --review              검토용: build/지후니우스 검토용.exe 로 (아래 "검토용")
 
 - exe 는 안에 든 .pyw 를 %LOCALAPPDATA%\\Jihunius\\app 에 풀고 탐색기의 '열기'로 실행하는 껍데기입니다
   (src/launcher/launcher.c). 업데이트는 예전처럼 .pyw 가 스스로 받으므로 배포 때마다 exe 를 새로 만들 필요는 없습니다.
@@ -9,6 +10,14 @@
 - 같은 입력이면 같은 바이트가 나옵니다(만든 시각을 넣지 않음).
 - 아이콘 assets/app_icon.ico 는 assets/app_icon_*.png 로 한 번 만들어 둔 것입니다:
       convert app_icon_16.png app_icon_24.png app_icon_32.png app_icon_48.png app_icon_64.png app_icon_256.png app_icon.ico
+
+검토용(--review, 사용자 요청 2026-12-10): 배포 전에 사용자가 받아서 해 보는 exe 입니다.
+- 보통 exe 는 PC 에 깔린 프로그램 자리(…\\Jihunius\\app)에 풀려서, 검토용을 그렇게 주면 그 PC 가 그 버전으로 바뀌어 버립니다.
+  검토용 exe 는 %LOCALAPPDATA%\\Jihunius\\review\\<버전-내용 해시> 에 따로 풀립니다. 원래 지후니우스의 파일·버전은 그대로이고,
+  검토용을 완전 종료한 뒤 원래 exe 를 켜면 원래 버전이 뜹니다.
+- 안에 넣는 .pyw 는 보통 것과 같은 파일입니다(검토용인지는 풀린 자리로 압니다 — jihunius_main.review_tag).
+  그래서 검토가 끝나면 같은 번호·같은 바이트로 배포할 수 있습니다.
+- 원래 지후니우스와 같이 켜지지는 않습니다(완전 종료하고 켬). 공유폴더의 자료와 이 PC 의 설정은 원래 것과 같이 씁니다.
 """
 import argparse
 import ast
@@ -26,6 +35,7 @@ ICON = ROOT / 'assets/app_icon.ico'
 COMPILER = 'x86_64-w64-mingw32-gcc'
 RESOURCES = 'x86_64-w64-mingw32-windres'
 PROGRAM_NAME = '지후니우스'
+REVIEW_NAME = '지후니우스 검토용'
 VERSION_LINE = re.compile(rb"^SUITE_APP_VERSION = '([0-9]+(?:\.[0-9]+){0,7})'", re.M)
 
 MANIFEST = '''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -102,19 +112,26 @@ def payload_version(data):
     return version
 
 
+def review_tag(data):
+    """검토용이 풀릴 폴더 이름: 버전-내용 해시 앞 8자. 내용이 한 글자라도 다르면 다른 폴더(=다른 보관함)가 됩니다."""
+    return '{}-{}'.format(payload_version(data), hashlib.sha256(data).hexdigest()[:8])
+
+
 def missing_tools():
     return [name for name in (COMPILER, RESOURCES) if shutil.which(name) is None]
 
 
-def build(app, output, source=SOURCE, icon=ICON):
-    """app(.pyw) 을 넣은 exe 를 output 에 쓰고 (버전, 바이트)를 돌려줍니다."""
+def build(app, output, source=SOURCE, icon=ICON, review=False):
+    """app(.pyw) 을 넣은 exe 를 output 에 쓰고 (버전, 바이트)를 돌려줍니다. review=True 면 따로 풀리는 검토용."""
     missing = missing_tools()
     if missing:
         raise BuildError('mingw-w64 가 필요합니다(없는 것: {}). Ubuntu: apt-get install gcc-mingw-w64-x86-64'
                          .format(', '.join(missing)))
     data = Path(app).read_bytes()
     version = payload_version(data)
-    values = {'name': PROGRAM_NAME, 'dotted': version, 'commas': version.replace('.', ',')}
+    values = {'name': REVIEW_NAME if review else PROGRAM_NAME, 'dotted': version, 'commas': version.replace('.', ',')}
+    # 셸을 거치지 않고 넘기므로 따옴표째로 C 의 넓은 글자열이 됩니다. 꼴은 review_tag 가 정합니다(숫자·점·-·16진수).
+    defines = ['-DJIHUNIUS_REVIEW_TAG=L"{}"'.format(review_tag(data))] if review else []
     with tempfile.TemporaryDirectory(prefix='jihunius-launcher-') as folder:
         work = Path(folder)
         (work / 'app.pyw').write_bytes(data)
@@ -124,7 +141,7 @@ def build(app, output, source=SOURCE, icon=ICON):
         (work / 'launcher.rc').write_text(RESOURCE_SCRIPT.format(**values), encoding='utf-8')
         steps = ([RESOURCES, '--codepage=65001', 'launcher.rc', '-O', 'coff', '-o', 'launcher.res.o'],
                  [COMPILER, '-O2', '-s', '-static', '-municode', '-mwindows', '-Wall', '-Wextra', '-Werror',
-                  '-finput-charset=UTF-8', '-Wl,--no-insert-timestamp',
+                  '-finput-charset=UTF-8', '-Wl,--no-insert-timestamp'] + defines + [
                   '-o', 'launcher.exe', 'launcher.c', 'launcher.res.o', '-lshell32', '-luser32', '-lkernel32'])
         for step in steps:
             done = subprocess.run(step, cwd=str(work), stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
@@ -142,15 +159,21 @@ def build(app, output, source=SOURCE, icon=ICON):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--app', type=Path, default=ROOT / 'apps/jihunius/app.pyw', help='안에 넣을 .pyw')
-    parser.add_argument('--output', type=Path, default=ROOT / 'build' / (PROGRAM_NAME + '.exe'))
+    parser.add_argument('--output', type=Path, default=None,
+                        help='만들 exe (기본: build/지후니우스.exe, --review 면 build/지후니우스 검토용.exe)')
+    parser.add_argument('--review', action='store_true',
+                        help='검토용: PC 에 깔린 지후니우스를 건드리지 않고 따로 풀려 켜지는 exe')
     args = parser.parse_args(argv)
+    output = args.output or ROOT / 'build' / ((REVIEW_NAME if args.review else PROGRAM_NAME) + '.exe')
     try:
-        version, built = build(args.app, args.output)
+        version, built = build(args.app, output, review=args.review)
     except (BuildError, OSError) as error:
         print(error, file=sys.stderr)
         return 1
     print('wrote {} · {} bytes · 안에 든 버전 {} · sha256 {}'.format(
-        args.output, len(built), version, hashlib.sha256(built).hexdigest()))
+        output, len(built), version, hashlib.sha256(built).hexdigest()))
+    if args.review:
+        print('검토용: %LOCALAPPDATA%\\Jihunius\\review\\{} 에 풀립니다'.format(review_tag(args.app.read_bytes())))
     return 0
 
 

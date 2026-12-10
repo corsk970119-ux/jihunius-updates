@@ -63,7 +63,9 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM p, LPARAM l) {
 }
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE b, PWSTR c, int d) {
     WNDCLASSW k; MSG msg; HWND w;
+    wchar_t held[256];
     (void)b; (void)c; (void)d;
+    if (GetEnvironmentVariableW(L"JIHUNIUS_TEST_MUTEX", held, 256)) CreateMutexW(NULL, FALSE, held);
     ZeroMemory(&k, sizeof(k));
     k.lpfnWndProc = proc; k.hInstance = inst; k.lpszClassName = L"TkTopLevel";
     RegisterClassW(&k);
@@ -128,6 +130,16 @@ class LauncherInputTests(unittest.TestCase):
         self.assertIn('#define WINDOW_CLASS L"TkTopLevel"', source)
         self.assertIn('run.lpVerb = L"open";', source)
 
+    def test_review_exe_unpacks_into_its_own_folder_named_after_the_program_inside(self):
+        source = build_launcher.SOURCE.read_text(encoding='utf-8')
+        self.assertIn('L"%ls\\\\Jihunius\\\\review\\\\%ls", base, JIHUNIUS_REVIEW_TAG', source)
+        self.assertIn('L"Local\\\\JihuniusReview-" JIHUNIUS_REVIEW_TAG', source)
+        data = APP.read_bytes()
+        tag = build_launcher.review_tag(data)
+        self.assertRegex(tag, r'^\d{4}\.\d{1,2}\.\d{1,2}\.\d+-[0-9a-f]{8}$')
+        self.assertTrue(tag.startswith(build_launcher.payload_version(data) + '-'))
+        self.assertNotEqual(build_launcher.review_tag(data + b'\n# another build\n'), tag)   # 내용이 다르면 다른 폴더
+
 
 @unittest.skipUnless(HAS_MINGW, 'mingw-w64 가 있어야 exe 를 만들 수 있습니다')
 class LauncherBuildTests(unittest.TestCase):
@@ -175,6 +187,21 @@ class LauncherBuildTests(unittest.TestCase):
         again = Path(self.tmp.name) / 'again.exe'
         self.assertEqual(build_launcher.build(APP, again)[1], self.built)
 
+    def test_review_exe_is_a_different_program_and_the_usual_exe_is_unchanged_by_it(self):
+        review = Path(self.tmp.name) / 'review.exe'
+        version, built = build_launcher.build(APP, review, review=True)
+        self.assertEqual(version, self.version)
+        self.assertNotEqual(built, self.built)
+        self.assertEqual(built.count(APP.read_bytes()), 1)                # 안에 든 프로그램은 같은 파일
+        self.assertEqual(build_launcher.build(APP, Path(self.tmp.name) / 'review2.exe', review=True)[1], built)
+        tag = build_launcher.review_tag(APP.read_bytes())
+        for text in ('Local\\JihuniusReview-' + tag, 'Jihunius\\review', '지후니우스 검토용', '지후니우스 검토용.exe'):
+            self.assertIn(text.encode('utf-16-le'), built, text)
+            self.assertNotIn(text.encode('utf-16-le'), self.built, text)   # 보통 exe 에는 검토용의 것이 없음
+        target = Path(self.tmp.name) / 'cli-review' / 'out.exe'
+        self.assertEqual(build_launcher.main(['--review', '--output', str(target)]), 0)
+        self.assertEqual(target.read_bytes(), built)
+
     def test_command_line_writes_the_file_and_reports_a_missing_program(self):
         target = Path(self.tmp.name) / 'cli' / '지후니우스.exe'
         self.assertEqual(build_launcher.main(['--output', str(target)]), 0)
@@ -208,6 +235,9 @@ class LauncherRunTests(unittest.TestCase):
         cls.version = build_launcher.payload_version(cls.app)
         cls.exe = cls.work / '지후니우스.exe'
         build_launcher.build(APP, cls.exe)
+        cls.review_exe = cls.work / '지후니우스 검토용.exe'
+        build_launcher.build(APP, cls.review_exe, review=True)
+        cls.tag = build_launcher.review_tag(cls.app)
         for name, source in (('fakepython', FAKE_PYTHON), ('hiddenwindow', HIDDEN_WINDOW)):
             (cls.work / (name + '.c')).write_text(source, encoding='utf-8')
             subprocess.run([build_launcher.COMPILER, '-O1', '-s', '-static', '-municode', '-mwindows', '-o', name + '.exe',
@@ -265,9 +295,9 @@ class LauncherRunTests(unittest.TestCase):
         lines = log.read_bytes().decode('utf-16-le').splitlines()
         return list(zip(lines[0::2], lines[1::2]))
 
-    def run_exe(self, *arguments, expect_start=True):
+    def run_exe(self, *arguments, expect_start=True, exe=None):
         before = len(self.started())
-        done = self.wine(['wine', str(self.exe)] + list(arguments))
+        done = self.wine(['wine', str(exe or self.exe)] + list(arguments))
         self.assertEqual(done.returncode, 0)
         if expect_start:
             self.assertTrue(self.wait_for(lambda: len(self.started()) == before + 1), '프로그램이 실행되지 않았습니다')
@@ -286,7 +316,7 @@ class LauncherRunTests(unittest.TestCase):
         self.assertEqual(folder, expected)                                # 현재 폴더 = .pyw 가 있는 폴더
         self.assertEqual(command, '"{}" "{}\\지후니우스.pyw" '.format(self.windows(self.work / 'fakepython.exe'), expected))
         self.assertEqual(sorted(path.name for path in self.work.iterdir() if path.suffix == '.exe'),
-                         ['fakepython.exe', 'hiddenwindow.exe', '지후니우스.exe'])   # exe 옆에는 아무것도 생기지 않음
+                         ['fakepython.exe', 'hiddenwindow.exe', '지후니우스 검토용.exe', '지후니우스.exe'])   # exe 옆에는 아무것도 생기지 않음
 
     def test_arguments_are_passed_on_unchanged(self):
         command, _folder = self.run_exe('--hidden', '두 번째 인자', 'a"b')
@@ -342,6 +372,93 @@ class LauncherRunTests(unittest.TestCase):
             if window.poll() is None:
                 window.kill()
         self.run_exe()                                                    # 창이 없어지면 다시 평소대로 실행
+
+    # ── 검토용 exe (사용자 요청 2026-12-10: 검토용을 켠다고 이 PC 의 지후니우스가 바뀌면 안 된다) ──
+
+    def review_home(self):
+        return self.home.parent / 'review' / self.tag
+
+    def test_review_exe_leaves_the_installed_program_exactly_as_it_was(self):
+        self.home.mkdir(parents=True)
+        installed = with_version(self.app, '2026.11.24.1')                 # 이 PC 에 깔려 있던 예전 버전
+        self.program.write_bytes(installed)
+        command, folder = self.run_exe(exe=self.review_exe)
+        self.assertEqual(self.program.read_bytes(), installed)            # 원래 것은 그대로
+        self.assertEqual(sorted(path.name for path in self.home.iterdir()), ['지후니우스.pyw'])
+        unpacked = self.review_home() / '지후니우스.pyw'
+        self.assertEqual(unpacked.read_bytes(), self.app)                 # 검토용은 자기 폴더에
+        self.assertEqual(sorted(path.name for path in self.home.parent.iterdir()), ['app', 'review'])
+        expected = 'C:\\users\\{}\\AppData\\Local\\Jihunius\\review\\{}'.format(self.home.parts[-5], self.tag)
+        self.assertEqual(folder, expected)
+        self.assertEqual(command, '"{}" "{}\\지후니우스.pyw" '.format(self.windows(self.work / 'fakepython.exe'), expected))
+
+    def test_review_exe_on_a_pc_without_the_program_does_not_install_it(self):
+        self.run_exe(exe=self.review_exe)
+        self.assertEqual(sorted(path.name for path in self.home.parent.iterdir()), ['review'])
+        self.assertFalse(self.home.exists())
+        self.run_exe(exe=self.review_exe)                                 # 두 번째에도 같은 자리의 같은 파일
+        self.assertEqual((self.review_home() / '지후니우스.pyw').read_bytes(), self.app)
+
+    def test_usual_exe_still_opens_the_installed_program_after_a_review(self):
+        self.run_exe(exe=self.review_exe)
+        command, folder = self.run_exe()
+        self.assertTrue(folder.endswith('\\Jihunius\\app'), folder)
+        self.assertEqual(self.program.read_bytes(), self.app)
+        self.assertEqual((self.review_home() / '지후니우스.pyw').read_bytes(), self.app)
+
+    def hidden_window(self, mutex=None):
+        environment = dict(self.environment)
+        if mutex:
+            environment['JIHUNIUS_TEST_MUTEX'] = mutex
+        return subprocess.Popen(['wine', str(self.work / 'hiddenwindow.exe')], env=environment, cwd=str(self.work),
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def test_review_exe_does_not_start_beside_the_running_program(self):
+        window = self.hidden_window()                                     # 원래 지후니우스(이름표 없음)가 켜져 있음
+        process = None
+        try:
+            self.assertTrue(self.wait_for((self.work / 'ready').exists), '시험용 창이 뜨지 않았습니다')
+            process = subprocess.Popen(['wine', str(self.review_exe)], env=self.environment, cwd=str(self.work),
+                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            with self.assertRaises(subprocess.TimeoutExpired):            # 완전 종료하라는 안내 창을 띄운 채 기다림
+                process.wait(timeout=4)
+            self.assertEqual(self.started(), [])                          # 켜지 않음
+            self.assertFalse((self.work / 'shown').exists())              # 원래 것의 창을 검토용인 척 띄우지도 않음
+            self.assertFalse(self.home.parent.exists())                   # 아무것도 쓰지 않음
+        finally:
+            for running in (process, window):
+                if running is not None and running.poll() is None:
+                    running.kill(); running.wait(timeout=20)
+            self.wine(['wineserver', '-k'])
+
+    def test_review_exe_brings_up_its_own_running_window(self):
+        window = self.hidden_window(mutex='Local\\JihuniusReview-' + self.tag)   # 이 검토용이 트레이에 내려가 있음
+        try:
+            self.assertTrue(self.wait_for((self.work / 'ready').exists), '시험용 창이 뜨지 않았습니다')
+            time.sleep(.3)
+            self.run_exe(exe=self.review_exe, expect_start=False)
+            self.assertTrue(self.wait_for((self.work / 'shown').exists), '떠 있던 검토용 창을 앞으로 가져오지 않았습니다')
+            window.wait(timeout=20)
+        finally:
+            if window.poll() is None:
+                window.kill()
+
+    def test_another_review_running_is_treated_like_the_running_program(self):
+        window = self.hidden_window(mutex='Local\\JihuniusReview-2026.1.1.1-00000000')   # 다른 검토용
+        process = None
+        try:
+            self.assertTrue(self.wait_for((self.work / 'ready').exists), '시험용 창이 뜨지 않았습니다')
+            process = subprocess.Popen(['wine', str(self.review_exe)], env=self.environment, cwd=str(self.work),
+                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            with self.assertRaises(subprocess.TimeoutExpired):
+                process.wait(timeout=4)
+            self.assertEqual(self.started(), [])
+            self.assertFalse((self.work / 'shown').exists())
+        finally:
+            for running in (process, window):
+                if running is not None and running.poll() is None:
+                    running.kill(); running.wait(timeout=20)
+            self.wine(['wineserver', '-k'])
 
     def test_pc_without_python_gets_a_message_and_nothing_else(self):
         self.associate(False)

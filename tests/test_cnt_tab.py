@@ -98,9 +98,10 @@ class CntRulesTests(unittest.TestCase):
         with self.assertRaises(m.WorkError):
             m.parse_numbers('50241', reserved=())
 
-    def test_cnt_looks_at_g_only_and_cnc_keeps_f_then_g(self):
+    def test_cnt_looks_at_g_and_h_and_cnc_keeps_f_then_g(self):
+        # 사용자 요청 2026-12-10: "오른쪽자리는 H드라이브로 뜨는데 … CNT디스플레이에 내부 내용이 안보여서".
         m = self.m
-        self.assertEqual(m.CNT_DESTINATION_CANDIDATES, ('G:/',))
+        self.assertEqual(m.CNT_DESTINATION_CANDIDATES, ('G:/', 'H:/'))
         self.assertEqual(m.DESTINATION_CANDIDATES, ('F:/', 'G:/'))
         with tempfile.TemporaryDirectory() as folder:
             first, card = Path(folder) / 'f', Path(folder) / 'g'
@@ -112,10 +113,34 @@ class CntRulesTests(unittest.TestCase):
             with patch.object(m, 'get_drive_type', return_value=1):
                 with self.assertRaises(m.WorkError) as caught:
                     m.select_destination(m.CNT_DESTINATION_CANDIDATES)
-                self.assertEqual(str(caught.exception), 'G:\\에 CNT USB를 연결해 주세요.')
+                self.assertEqual(str(caught.exception), 'G:\\ 또는 H:\\에 CNT USB를 연결해 주세요.')
+                with self.assertRaises(m.WorkError) as caught:
+                    m.select_cnt_destination()
+                self.assertEqual(str(caught.exception), 'G:\\ 또는 H:\\에 CNT USB를 연결해 주세요.')
                 with self.assertRaises(m.WorkError) as caught:
                     m.select_destination()
                 self.assertEqual(str(caught.exception), 'F:\\ 또는 G:\\에 이동식 드라이브를 연결해 주세요.')
+
+    def test_cnt_usb_is_found_on_h_and_told_apart_from_another_drive_on_g(self):
+        m = self.m
+        with tempfile.TemporaryDirectory() as folder:
+            g, h = Path(folder) / 'g', Path(folder) / 'h'
+            plugged = set()
+            with patch.object(m, 'CNT_DESTINATION_CANDIDATES', (str(g), str(h))), \
+                 patch.object(m, 'get_drive_type', side_effect=lambda path: 2 if Path(path).name in plugged else 1):
+                g.mkdir(); h.mkdir()
+                plugged.add('h')                                                   # 오른쪽 자리: USB 가 H:\ 로만 잡힘
+                self.assertEqual(m.select_cnt_destination(), h.resolve())
+                plugged.clear(); plugged.add('g')                                  # 왼쪽 자리: G:\
+                self.assertEqual(m.select_cnt_destination(), g.resolve())
+                plugged.add('h')                                                   # 둘 다 꽂힘, 어느 쪽에도 연속가공.nc 없음
+                self.assertEqual(m.select_cnt_destination(), g.resolve())
+                (h / m.CNT_LIST_FILENAME).write_bytes(b'%')                        # 연속가공.nc 가 있는 쪽이 CNT USB
+                self.assertEqual(m.select_cnt_destination(), h.resolve())
+                (g / m.CNT_LIST_FILENAME).write_bytes(b'%')                        # 양쪽 다 있으면 앞의 것
+                self.assertEqual(m.select_cnt_destination(), g.resolve())
+                (g / m.CNT_LIST_FILENAME).unlink(); (g / m.CNT_LIST_FILENAME).mkdir()   # 같은 이름의 폴더는 아님
+                self.assertEqual(m.select_cnt_destination(), h.resolve())
 
 
 class CntBatchTests(unittest.TestCase):
@@ -339,7 +364,7 @@ class CntBatchTests(unittest.TestCase):
 
 
 class CntListingTests(unittest.TestCase):
-    """목록 읽기: CNT 탭은 G:\\만 보고 O번호 파일만 보여 준다. CNC 탭은 예전 그대로."""
+    """목록 읽기: CNT 탭은 CNT USB(G:\\ 또는 H:\\)의 O번호 파일만 보여 준다. CNC 탭은 예전 그대로."""
 
     def setUp(self):
         self.m = load_app()
@@ -351,22 +376,22 @@ class CntListingTests(unittest.TestCase):
 
     def test_cnt_snapshot_lists_only_o_number_files(self):
         m = self.m
-        with patch.object(m, 'select_destination', return_value=self.root) as select:
+        with patch.object(m, 'select_cnt_destination', return_value=self.root) as select:
             snapshot = m.read_drive_snapshot(cnt=True)
-        select.assert_called_once_with(m.CNT_DESTINATION_CANDIDATES)
+        select.assert_called_once_with()
         self.assertEqual(snapshot['labels'], ['O5002', 'o5003', 'O9001'])
         self.assertEqual(snapshot['paths'], [self.root / 'O5002', self.root / 'o5003', self.root / 'O9001'])
         self.assertTrue(snapshot['status'].endswith('연결됨 · O번호 파일 3개'))
         self.assertIsNone(snapshot['modifier_signature'])
         for path in (self.root / 'O5002', self.root / 'o5003', self.root / 'O9001'):
             path.unlink()
-        with patch.object(m, 'select_destination', return_value=self.root):
+        with patch.object(m, 'select_cnt_destination', return_value=self.root):
             snapshot = m.read_drive_snapshot(cnt=True)
         self.assertEqual((snapshot['labels'], snapshot['paths']), ([], []))
         self.assertTrue(snapshot['status'].endswith('연결됨 · O번호 파일 없음'))
         with patch.object(m, 'select_destination', side_effect=m.WorkError('none')):
             snapshot = m.read_drive_snapshot(cnt=True)
-        self.assertEqual((snapshot['destination'], snapshot['status']), (None, 'G:\\ 연결 대기'))
+        self.assertEqual((snapshot['destination'], snapshot['status']), (None, 'G:\\ / H:\\ 연결 대기'))
 
     def test_cnc_snapshot_is_exactly_as_before(self):
         m = self.m
@@ -393,11 +418,13 @@ class CntListingTests(unittest.TestCase):
         m = self.m
         app = host(m)
         app.drive_tab = m.DRIVE_TAB_CNT
-        with patch.object(m, 'select_destination', return_value=self.root) as select, \
+        with patch.object(m, 'select_cnt_destination', return_value=self.root) as select, \
+             patch.object(m, 'select_destination') as plain_select, \
              patch.object(m, 'sync_card_modifier') as sync:
             app.refresh_destination()
             self.deliver(app)
-            select.assert_called_with(m.CNT_DESTINATION_CANDIDATES)
+            select.assert_called_with()
+            plain_select.assert_not_called()                                     # CNC 용 고르기(F:\ 우선)는 쓰지 않음
             self.assertEqual(app.destination, self.root)
             self.assertEqual(app.drive_contents.items, ['O5002', 'o5003', 'O9001'])
             self.assertEqual(app.empty_button.options['text'], 'O번호 파일 비우기')
@@ -500,11 +527,11 @@ class CntTabTests(unittest.TestCase):
         self.to_cnt(app)
         self.assertEqual(app.drive_tab, m.DRIVE_TAB_CNT)
         self.assertEqual(self.screen(app), dict(
-            tabs={'cnc': 'AppTab.TButton', 'cnt': 'Selected.AppTab.TButton'}, title='CNT 번호', run='CNT 가져오기 → G:',
+            tabs={'cnc': 'AppTab.TButton', 'cnt': 'Selected.AppTab.TButton'}, title='CNT 번호', run='CNT 가져오기 → USB',
             empty='O번호 파일 비우기', modes=['disabled'] * 3, dates=('normal', 'normal'), single='disabled',
             mode=m.MODE_BOTH))
         self.assertFalse(app.single_import.visible())                            # 하나만 가져오기(CNC용)는 닫힘
-        self.assertEqual(app.drive_contents_status.get(), 'G:\\ 연결 대기')
+        self.assertEqual(app.drive_contents_status.get(), 'G:\\ / H:\\ 연결 대기')
         app.drive_tab_buttons[m.DRIVE_TAB_CNC].invoke(); root.update()
         self.assertEqual(self.screen(app), cnc)                                  # 돌아오면 예전 화면 그대로
         self.assertEqual(app.drive_contents_status.get(), '드라이브 연결 대기')
@@ -540,7 +567,7 @@ class CntTabTests(unittest.TestCase):
         app.set_busy(False); root.update()
         self.assertEqual(self.screen(app)['dates'], ('normal', 'normal'))
         self.assertEqual(self.screen(app)['modes'], ['disabled'] * 3)            # 작업이 끝나도 CNT 탭에서는 잠긴 채
-        self.assertEqual(self.screen(app)['run'], 'CNT 가져오기 → G:')
+        self.assertEqual(self.screen(app)['run'], 'CNT 가져오기 → USB')
         app.drive_tab_buttons[m.DRIVE_TAB_CNC].invoke(); root.update()
         self.assertEqual(self.screen(app)['dates'], ('disabled', 'disabled'))    # 돌아오면 고른 모드(리스트만)대로
         self.assertEqual((self.screen(app)['mode'], self.screen(app)['run']), (m.MODE_LIST, '리스트만 만들기'))
@@ -730,7 +757,7 @@ class CntTabTests(unittest.TestCase):
         self.assertEqual(app.drive_candidates(), m.CNT_DESTINATION_CANDIDATES)
         with self.assertRaises(m.WorkError) as caught:
             app.require_current_drive(None)
-        self.assertEqual(str(caught.exception), 'G:\\에 CNT USB를 연결해 주세요.')
+        self.assertEqual(str(caught.exception), 'G:\\ 또는 H:\\에 CNT USB를 연결해 주세요.')
         with patch.object(m, 'validate_fixed_destination') as check:
             app.require_current_drive(self.card)
             check.assert_called_once_with(self.card, m.CNT_DESTINATION_CANDIDATES)

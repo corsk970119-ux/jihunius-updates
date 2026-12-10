@@ -57,7 +57,7 @@ Windows가 관리하는 System Volume Information / $RECYCLE.BIN은 제외합니
 수정은 저장할 복사본에만 적용하고, 선택한 모드의 저장 결과를 검증합니다.
 
 드라이브 정리 칸의 CNT 탭을 고르면 번호 칸이 CNT 번호 칸이 됩니다(켤 때는 늘 CNC 탭).
-CNT 가져오기는 같은 날짜 폴더에서 찾은 파일을 내용 그대로 G:\에 O5001처럼(.nc 없이) 넣고,
+CNT 가져오기는 같은 날짜 폴더에서 찾은 파일을 내용 그대로 CNT USB(G:\ 또는 H:\)에 O5001처럼(.nc 없이) 넣고,
 입력한 순서대로 연속가공.nc에 M98 P번호를 적습니다. 드라이브의 다른 파일은 지우지 않습니다.
 프로그램의 '@932 = 값 (End Position)'이 15를 넘으면 가공하면 안 되므로 넣지 않고 팝업으로 알립니다.
 CNT 탭의 목록에는 O5001 꼴의 파일만 보이고, 비우기는 그 파일들만 지웁니다(폴더와 다른 파일은 그대로).
@@ -90,6 +90,39 @@ from pathlib import Path
 if __name__ == "__main__" and os.environ.get("JIHUNIUS_UPDATE_CHILD") == "1":
     __file__ = os.environ.get("JIHUNIUS_UPDATE_ORIGIN") or __file__
 APP_DIR = Path(__file__).resolve().parent
+# 검토용 exe(tools/build_launcher.py --review)는 프로그램을 %LOCALAPPDATA%/Jihunius/review/<버전-내용 해시> 에 따로 풉니다
+# (원래 것은 …/Jihunius/app). 사용자 요청 2026-12-10: 검토용을 받아 켠다고 그 PC의 지후니우스가 바뀌면 안 된다.
+REVIEW_FOLDER_NAME = re.compile(r"[0-9]+(?:\.[0-9]+){3}-[0-9a-f]{8}")
+_REVIEW_MARK = None
+
+
+def review_tag(folder=None):
+    """검토용 exe가 풀어 둔 자리에서 켜졌으면 그 검토용의 이름(버전-해시), 아니면 ''.
+
+    안에 든 프로그램은 배포할 것과 같은 파일이라, 검토용인지는 풀린 자리로만 압니다."""
+    folder = Path(APP_DIR if folder is None else folder)
+    if (folder.parent.name.lower() == "review" and folder.parent.parent.name.lower() == "jihunius"
+            and REVIEW_FOLDER_NAME.fullmatch(folder.name)):
+        return folder.name
+    return ""
+
+
+def hold_review_mark(tag):
+    """검토용으로 켜져 있는 동안 Windows에 이름표(mutex)를 들고 있습니다.
+
+    검토용 exe는 '지후니우스' 창이 떠 있을 때 이 이름표가 있으면 자기 창으로 보고 앞으로 가져오고,
+    없으면 원래 지후니우스가 켜져 있는 것으로 보고 켜지 않습니다(src/launcher/launcher.c의 review_gate)."""
+    global _REVIEW_MARK
+    if not tag or os.name != "nt":
+        return False
+    try:
+        create = ctypes.WinDLL("kernel32", use_last_error=True).CreateMutexW
+        create.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_wchar_p]
+        create.restype = ctypes.c_void_p
+        _REVIEW_MARK = create(None, 0, "Local\\JihuniusReview-" + tag)   # 프로세스가 끝날 때까지 닫지 않습니다
+    except (AttributeError, OSError):
+        _REVIEW_MARK = None   # 이름표를 못 들어도 검토용은 그대로 켭니다(exe가 한 번 더 누를 때 안내만 달라짐)
+    return bool(_REVIEW_MARK)
 # 이전 버전의 백업 폴더가 남아 있어도 검색 대상에 포함하지 않습니다.
 LEGACY_BACKUP_DIR = APP_DIR / "_3999통합백업"
 TARGET_GAP_LINES = 76
@@ -131,17 +164,19 @@ SINGLE_IMPORT_LABEL = "하나만 가져오기"
 DRIVE_TAB_CNC = "cnc"
 DRIVE_TAB_CNT = "cnt"
 DRIVE_TAB_LABELS = {DRIVE_TAB_CNC: "CNC", DRIVE_TAB_CNT: "CNT"}
-CNT_DESTINATION_CANDIDATES = ("G:/",)
+# CNT USB가 잡히는 드라이브. 왼쪽 자리 PC는 G:\\, 오른쪽 자리 PC는 H:\\입니다
+# (사용자 요청 2026-12-10: "오른쪽자리는 H드라이브로 뜨는데 … CNT디스플레이에 내부 내용이 안보여서").
+CNT_DESTINATION_CANDIDATES = ("G:/", "H:/")
 CNT_LIST_FILENAME = "연속가공.nc"
 CNT_IMPORT_LABEL = "CNT 가져오기"
-CNT_IMPORT_BUTTON = "CNT 가져오기 → G:"
+CNT_IMPORT_BUTTON = "CNT 가져오기 → USB"
 CNT_NUMBER_TITLE = "CNT 번호"
 CNC_NUMBER_TITLE = "프로그램 번호"
 CNT_EMPTY_LABEL = "O번호 파일 비우기"
 # 비우기를 눌러도 지우지 않고 남겨 두는 번호(사용자 요청 2026-12-10: "1113은 안지우고 그냥 냅두게").
 CNT_KEEP_NUMBERS = ("1113",)
 CNT_END_POSITION_LIMIT = 15.0
-CNT_WAIT_STATUS = "G:\\ 연결 대기"
+CNT_WAIT_STATUS = "G:\\ / H:\\ 연결 대기"
 # '@932 = 8.5 (End Position)'. 본문의 'X40.-@932'나 '@933=@932+4.55'는 @932 바로 뒤에 = 이 없어 걸리지 않습니다.
 CNT_END_POSITION = re.compile(rb"@932[ \t]*=(?!=)[ \t]*([^\r\n(;]*)")
 CNT_END_POSITION_NUMBER = re.compile(rb"[-+]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)")
@@ -1058,7 +1093,7 @@ def get_drive_type(destination):
 
 
 def drive_wait_message(candidates=None):
-    """연결된 드라이브가 없을 때의 안내. CNT 탭은 G:\\만 봅니다."""
+    """연결된 드라이브가 없을 때의 안내. CNT 탭은 G:\\와 H:\\를 봅니다."""
     if candidates is None:
         return "F:\\ 또는 G:\\에 이동식 드라이브를 연결해 주세요."
     return "{}에 CNT USB를 연결해 주세요.".format(
@@ -1076,6 +1111,29 @@ def select_destination(candidates=None):
         if destination.is_dir() and get_drive_type(destination) == 2:
             return destination
     raise WorkError(drive_wait_message(candidates))
+
+
+def select_cnt_destination():
+    """CNT USB 고르기: G:\\ 또는 H:\\ 중 꽂혀 있는 것.
+
+    둘 다 꽂혀 있으면 연속가공.nc가 있는 쪽을 CNT USB로 봅니다(다른 쪽은 CNC 카드일 수 있습니다 — CNC 탭도 G:\\를 봅니다).
+    어느 쪽에도 없으면 앞의 것(G:\\)."""
+    found = []
+    for candidate in CNT_DESTINATION_CANDIDATES:
+        try:
+            found.append(select_destination((candidate,)))
+        except WorkError:
+            continue
+    if not found:
+        raise WorkError(drive_wait_message(CNT_DESTINATION_CANDIDATES))
+    if len(found) > 1:
+        for destination in found:
+            try:
+                if (destination / CNT_LIST_FILENAME).is_file():
+                    return destination
+            except OSError:
+                continue
+    return found[0]
 
 
 def validate_fixed_destination(destination, candidates=None):
@@ -1150,11 +1208,11 @@ def card_modifier_signature(destination, names=None):
 def read_drive_snapshot(on_listing=None, cnt=False):
     """Read-only USB probes; called by the single refresh worker, never by Tk.
 
-    cnt=True 는 CNT 탭: G:\\만 보고, 목록에는 O5001 꼴의 파일만 담습니다(폴더·다른 파일은 드라이브에 그대로 있고
+    cnt=True 는 CNT 탭: G:\\·H:\\ 중 CNT USB를 보고(select_cnt_destination), 목록에는 O5001 꼴의 파일만 담습니다(폴더·다른 파일은 드라이브에 그대로 있고
     목록에만 안 나옵니다). CNC용 수정 스크립트(수정10.30)는 살피지 않습니다.
     """
     try:
-        destination = select_destination(CNT_DESTINATION_CANDIDATES) if cnt else select_destination()
+        destination = select_cnt_destination() if cnt else select_destination()
     except WorkError:
         destination = None
     snapshot = {"destination": destination, "labels": [], "paths": [],
@@ -2081,7 +2139,7 @@ def cnt_warnings(result):
 
 
 def run_cnt_batch(roots, destination, numbers, chooser=None, popup=True):
-    """CNT 가져오기: 날짜 폴더에서 찾은 파일을 그대로 G:\\에 넣고, 입력한 순서대로 연속가공.nc를 씁니다.
+    """CNT 가져오기: 날짜 폴더에서 찾은 파일을 그대로 CNT USB(G:\\ 또는 H:\\)에 넣고, 입력한 순서대로 연속가공.nc를 씁니다.
 
     드라이브의 다른 파일은 지우지 않습니다(같은 이름의 O번호 파일과 연속가공.nc만 새 것으로 바뀜).
     """
@@ -2531,6 +2589,7 @@ def configure_app_style(window):
     style.configure("Drive.TLabel", background="#060b16", foreground="#8db3ff", font=("맑은 고딕", 12, "bold"))
     style.configure("AlarmNotice.TLabel", background="#060b16", foreground="#ffd166",
                     font=("맑은 고딕", 15, "bold"))
+    style.configure("Review.TLabel", background="#060b16", foreground="#ffd166", font=("맑은 고딕", 9, "bold"))
     style.configure("Status.TLabel", background="#10234a", foreground="#a7c9ff", padding=(14, 8),
                     font=("맑은 고딕", 10, "bold"))
     style.configure("TSeparator", background="#22355c")
@@ -3835,6 +3894,13 @@ class IntegrationApp:
         self.logo_label.pack(side="left", padx=(0, 12))
         self.title_label = ttk.Label(title_row, text="지후니우스", style="Title.TLabel")
         self.title_label.pack(side="left")
+        # 검토용 exe로 켠 창은 제목 옆에 적어 원래 지후니우스와 헷갈리지 않게 합니다.
+        # 창 제목(window.title)은 exe가 떠 있는 창을 찾는 이름이라 바꾸지 않습니다.
+        self.review_label = None
+        if review_tag():
+            self.review_label = ttk.Label(title_row, text="검토용\n" + SUITE_APP_VERSION, style="Review.TLabel",
+                                          justify="left")
+            self.review_label.pack(side="left", padx=(10, 0))
         ttk.Separator(title_row, orient="vertical").pack(side="left", fill="y", padx=14, pady=4)
         self._suite_buttons = {}
         for key, label in (("wash-log", "세척일보"), ("protrusion", "돌출량"), ("special-table", "특수 돌출량"), ("material", "소재 사용량 조사")):
@@ -4604,7 +4670,7 @@ class IntegrationApp:
         drive_header.columnconfigure(0, weight=1, uniform="drive_tools")
         drive_header.columnconfigure(1, weight=1, uniform="drive_tools")
         ttk.Label(drive_header, text="드라이브 정리", style="Section.TLabel").grid(row=0, column=0, columnspan=2, sticky="w")
-        # CNC · CNT 탭(사용자 요청 2026-12-10). CNT를 고르면 G:\\의 O번호 파일만 보이고 번호 칸·실행·비우기가 CNT용이 됩니다.
+        # CNC · CNT 탭(사용자 요청 2026-12-10). CNT를 고르면 CNT USB(G:\\ 또는 H:\\)의 O번호 파일만 보이고 번호 칸·실행·비우기가 CNT용이 됩니다.
         drive_tabs = ttk.Frame(drive_header, style="Card.TFrame", borderwidth=0)
         drive_tabs.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(8, 0))
         self.drive_tab_buttons = {}
@@ -5322,7 +5388,7 @@ class IntegrationApp:
         return getattr(self, "drive_tab", DRIVE_TAB_CNC) == DRIVE_TAB_CNT
 
     def drive_candidates(self):
-        """지금 탭이 보는 드라이브. CNC는 예전 그대로(None = F:\\ 우선, 없으면 G:\\), CNT는 G:\\만."""
+        """지금 탭이 보는 드라이브. CNC는 예전 그대로(None = F:\\ 우선, 없으면 G:\\), CNT는 G:\\ 또는 H:\\."""
         return CNT_DESTINATION_CANDIDATES if self.cnt_active() else None
 
     def select_drive_tab(self, selected):
@@ -6052,7 +6118,7 @@ class IntegrationApp:
         self.run_with_current_drive(begin)
 
     def start_cnt_import(self):
-        """CNT 탭의 실행: 번호 칸의 번호를 날짜 폴더에서 찾아 G:\\에 넣고 연속가공.nc를 씁니다(run_cnt_batch)."""
+        """CNT 탭의 실행: 번호 칸의 번호를 날짜 폴더에서 찾아 CNT USB에 넣고 연속가공.nc를 씁니다(run_cnt_batch)."""
         text = self.number_input.get("1.0", "end").strip()
         if not text:
             self.messagebox.showinfo("번호 입력", "CNT 프로그램 번호를 입력해 주세요.", parent=self.window)
@@ -6274,7 +6340,8 @@ class IntegrationApp:
         def enqueue(action):
             try: self._suite_events.put_nowait(action)
             except queue.Full: pass
-        self._suite_tray = SuiteWindowsTray(enqueue, title='지후니우스', owner_hwnd=owner)
+        self._suite_tray = SuiteWindowsTray(enqueue, title='지후니우스 검토용' if review_tag() else '지후니우스',
+                                            owner_hwnd=owner)
         if not self._suite_tray.start() and os.name == 'nt':
             self.status.set('트레이 연결 실패 · Ctrl+Shift+Q: 완전 종료')
         self.window.bind('<Control-Shift-Q>', lambda event: self.request_complete_exit(), add='+')
@@ -6497,6 +6564,7 @@ def main():
         return
     lease = SuiteUpdater.managed_lease(context)
     try:
+        hold_review_mark(review_tag())   # 창을 만들기 전에(검토용 exe는 창이 보이면 이름표가 있다고 봅니다)
         configure_windows_app_identity()
         import tkinter as tk
         # 저장 위치가 옮겨졌는지 창을 만들기 전에 한 번 확인합니다(잠깐만 기다리고, 그 뒤로는 1분마다 따로 확인).
