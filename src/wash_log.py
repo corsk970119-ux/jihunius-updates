@@ -52,7 +52,7 @@ def now():
 # 판에는 'tc': {'step': 1~2, 'at': 시작 시각, 'pc': 시작한 PC 이름, 'end': 끝낸 시각(있을 때만)} 한 칸만 더 적습니다.
 # 이 칸을 모르는 예전 버전은 판을 통째로 읽고 쓰므로 지우지 않고 그대로 둡니다. 2차가 있던 버전이 적은 step 3·4
 # (2차TC·2차건조)는 TC를 마친 판으로 봅니다(남은 시간·알람 없이 하늘, 버튼은 'TC 취소').
-TC_STEPS = ('1차TC', '1차건조')
+TC_STEPS = ('1차TCE', '1차건조')   # 화면 이름은 TCE(사용자 요청 2026-12-10: "TC세척말고 TCE세척으로")
 TC_LAST = len(TC_STEPS)
 TC_SECONDS = 600
 TC_COLOR, TC_TEXT = '#8ec5f2', '#14213a'     # TC 판은 하늘("1차건조 하늘색"). 2차의 보라는 2차와 함께 없앰
@@ -105,13 +105,13 @@ def tc_button_text(kind, step, left):
         return TC_STEPS[0]
     if kind == 'run':
         seconds = min(TC_SECONDS, int(left) + (1 if left > int(left) else 0))
-        return ('TC ' if step == 1 else '건조 ') + '{:02d}:{:02d}'.format(seconds // 60, seconds % 60)
+        return ('TCE ' if step == 1 else '건조 ') + '{:02d}:{:02d}'.format(seconds // 60, seconds % 60)
     if kind == 'done':
-        return 'TC 취소'                     # 다 끝난 판: 한 번 더 누르면 TC 기록을 지움(투입의 '취소'와 같은 자리)
-    return TC_STEPS[step] if step < TC_LAST else 'TC 완료'
+        return 'TCE 취소'                     # 다 끝난 판: 한 번 더 누르면 TC 기록을 지움(투입의 '취소'와 같은 자리)
+    return TC_STEPS[step] if step < TC_LAST else 'TCE 완료'
 
 def tc_strip_items(plates, moment=None):
-    """판 추가 버튼 위의 TC 현황 줄에 적을 것: [('5번판 · TC 8분 남음', False, 판 id), ('4번판 · 건조 끝', True, 판 id)].
+    """판 추가 버튼 위의 TC 현황 줄에 적을 것: [('5번판 · TCE 8분 남음', False, 판 id), ('4번판 · 건조 끝', True, 판 id)].
 
     가운데 값은 10분이 끝났는지, 마지막 값은 그 칸을 눌렀을 때 찾아갈 판입니다.
 
@@ -122,7 +122,7 @@ def tc_strip_items(plates, moment=None):
         kind, step, left = tc_stage(plate, moment)
         if kind not in ('run', 'alarm') or plate.get('washed'):
             continue
-        name = plate_title(plate) + ('' if plate.get('type') == 'cnt' else '판') + ' · ' + ('TC' if step == 1 else '건조')
+        name = plate_title(plate) + ('' if plate.get('type') == 'cnt' else '판') + ' · ' + ('TCE' if step == 1 else '건조')
         if kind == 'alarm':
             items.append((name + ' 끝', True, plate.get('id')))
         else:
@@ -728,7 +728,7 @@ def describe_operation(op,data):
     if kind=='cells':return day+' '+title+'\n'+'\n'.join(str(i+1)+'번째 칸: '+value for i,old,value in op['changes'])
     if kind=='tool':return str(op['index']+1)+'호기 공구대: '+op['value']
     if kind=='note':return '부서 메모 ('+op['dept']+'): '+op['text']
-    names={'reorder':'판 순서 변경','washed':'포장완료 표시 변경','put':'투입 표시 변경','tc':'TC 과정 변경','delete':'판 삭제','row':'칸 추가','remove_row':'마지막 칸 삭제','add':'판 추가','add_cnt':'CNT판 추가','add_complete':'완료판 추가','undo':'되돌리기','clear_notes':'부서 메모 비우기','delete_day':'날짜 일보 삭제','restore':'삭제 내용 복구','day':'날짜 열기','purge_backups':'백업 정리','purge_legacy':'이전 통합 백업 정리'}
+    names={'reorder':'판 순서 변경','washed':'포장완료 표시 변경','put':'투입 표시 변경','tc':'TCE 과정 변경','delete':'판 삭제','row':'칸 추가','remove_row':'마지막 칸 삭제','add':'판 추가','add_cnt':'CNT판 추가','add_complete':'완료판 추가','undo':'되돌리기','clear_notes':'부서 메모 비우기','delete_day':'날짜 일보 삭제','restore':'삭제 내용 복구','day':'날짜 열기','purge_backups':'백업 정리','purge_legacy':'이전 통합 백업 정리'}
     return day+' '+(title+' · ' if op.get('plate') else '')+names.get(kind,kind)
 
 class RoundedButton(tk.Canvas):
@@ -1887,7 +1887,7 @@ class App(tk.Tk):
         self.tc_pc=this_pc();self.tc_next_wait={};self.tc_next_lines=[];self.tc_next_window=None
         font=tkfont.Font(font=('맑은 고딕',8))
         # 글자가 바뀌어도 버튼 폭이 흔들리지 않게 가장 긴 글자("건조 00:00")에 맞춰 둡니다.
-        self.tc_width=max(font.measure(text) for text in TC_STEPS+('TC 완료','TC 취소','TC 00:00','건조 00:00'))+2*3+4
+        self.tc_width=max(font.measure(text) for text in TC_STEPS+('TCE 완료','TCE 취소','TCE 00:00','건조 00:00'))+2*3+4
         self.after(500,self.tick_tc)
         self.after(400,self.widen_for_tc)
     def add_tc_button(self,pid):
@@ -1936,14 +1936,14 @@ class App(tk.Tk):
         p=self.cards[pid]['plate']
         kind,step,left=tc_stage(p)
         if p.get('washed'):
-            messagebox.showinfo('포장완료된 판','완료취소 후 TC를 눌러주세요.');return
+            messagebox.showinfo('포장완료된 판','완료취소 후 TCE를 눌러주세요.');return
         # 한 번 누른 것이 두 번으로 들어가(더블클릭) 방금 시작한 과정이 바로 끝나지 않게 1초 안의 다시 누름은 넘깁니다.
         pressed=time.monotonic()
         if pressed-self.tc_pressed.get(p['id'],0)<1:return
         if any(op.get('kind')=='tc' and op.get('plate')==p['id'] for op in self.pending_updates.values()):return
         op={'kind':'tc','plate':pid,'old':copy.deepcopy(p.get('tc'))}
         if kind=='done':                                                 # 다 끝난 뒤 한 번 더: TC 기록을 지움
-            if not messagebox.askyesno('TC 취소',f"{plate_title(p)} 판의 TC 기록을 지울까요?"):return
+            if not messagebox.askyesno('TCE 취소',f"{plate_title(p)} 판의 TCE 기록을 지울까요?"):return
             op['clear']=True
         elif kind=='run' or (kind=='alarm' and step==TC_LAST):op['end']=True   # 가는 중에 한 번 더 · 1차건조 알람 뒤: 끝
         else:op['step']=1 if kind=='idle' else step+1                    # 시작 · 알람 뒤 · 끝낸 뒤: 다음 과정 시작
@@ -1974,7 +1974,7 @@ class App(tk.Tk):
         finally:
             self.after(500,self.tick_tc)
     def paint_tc_strip(self,moment=None):
-        """판 추가 버튼 바로 위의 TC 현황 줄: TC·건조가 가는 판을 "5번판 · TC 8분 남음"처럼 적습니다(사용자 요청 2026-12-08).
+        """판 추가 버튼 바로 위의 TC 현황 줄: TC·건조가 가는 판을 "5번판 · TCE 8분 남음"처럼 적습니다(사용자 요청 2026-12-08).
 
         많아야 두 판이 같이 들어가므로("어짜피 최대 2판 들어가 있을거라 2개 꽉차게") 한 줄에 둘씩 폭을 꽉 채우고, 하나뿐이면
         그 하나가 줄을 다 씁니다. 적을 판이 없으면 줄을 감춥니다. 색은 판과 같습니다(가는 중 하늘 · 끝남 빨강).
@@ -2005,7 +2005,7 @@ class App(tk.Tk):
             self.fit_tc_strip()
         except tk.TclError:pass     # 닫히는 중
     def fit_tc_strip(self):
-        """현황 줄의 글자가 칸보다 길면(창을 좁게 쓸 때) 잘리지 않게 줄여 씁니다: "5번판 · TC 8분 남음" → "5번판 · TC 8분" → "5번판 TC 8분".
+        """현황 줄의 글자가 칸보다 길면(창을 좁게 쓸 때) 잘리지 않게 줄여 씁니다: "5번판 · TCE 8분 남음" → "5번판 · TCE 8분" → "5번판 TCE 8분".
 
         칸마다 따로 줄이면 들쭉날쭉하므로 모든 칸이 들어가는 가장 긴 꼴 하나로 맞춥니다. 창 폭이 바뀔 때마다 다시 봅니다."""
         try:
@@ -2064,7 +2064,7 @@ class App(tk.Tk):
         due=[]
         for mark,(day,started,title) in sorted(self.tc_next_wait.items(),key=lambda item:item[1][1]):
             self.tc_alerted.add(mark)       # 기준이 된 것이 울렸으니 그 전에 누른 판들도 함께 끝냄
-            if started==latest and late<=TC_NEXT_GRACE:due.append(title+' · 1차TC '+started.strftime('%H:%M')+' 시작')
+            if started==latest and late<=TC_NEXT_GRACE:due.append(title+' · 1차TCE '+started.strftime('%H:%M')+' 시작')
         self.tc_next_wait.clear()
         if due:self.show_tc_next(due)
     def show_tc_next(self,lines):

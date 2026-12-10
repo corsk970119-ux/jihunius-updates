@@ -158,10 +158,10 @@ class PrivatePackageTests(unittest.TestCase):
      return node.orelse
     return node
    def visit_Dict(self,node):
-    # Approved 2026-12-04 (TC): describe_operation 의 작업 이름표에 'tc' 한 칸.
+    # Approved 2026-12-04 (TC): describe_operation 의 작업 이름표에 'tc' 한 칸(2026-12-10부터 글자는 'TCE 과정 변경').
     node=self.generic_visit(node)
     keep=[i for i,key in enumerate(node.keys) if not (isinstance(key,ast.Constant) and key.value=='tc'
-          and isinstance(node.values[i],ast.Constant) and node.values[i].value=='TC 과정 변경')]
+          and isinstance(node.values[i],ast.Constant) and node.values[i].value=='TCE 과정 변경')]
     node.keys=[node.keys[i] for i in keep];node.values=[node.values[i] for i in keep]
     return node
    def visit_Try(self,node):
