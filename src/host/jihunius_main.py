@@ -55,6 +55,12 @@ Windows가 관리하는 System Volume Information / $RECYCLE.BIN은 제외합니
 드라이브 비우기에서는 수정10.30과 남아 있는 수정9.7 관련 항목을 보존합니다.
 원본 파일의 내용과 이름을 변경하지 않으며 원본 파일과 폴더를 삭제하지 않습니다.
 수정은 저장할 복사본에만 적용하고, 선택한 모드의 저장 결과를 검증합니다.
+
+드라이브 정리 칸의 CNT 탭을 고르면 번호 칸이 CNT 번호 칸이 됩니다(켤 때는 늘 CNC 탭).
+CNT 가져오기는 같은 날짜 폴더에서 찾은 파일을 내용 그대로 G:\에 O5001처럼(.nc 없이) 넣고,
+입력한 순서대로 연속가공.nc에 M98 P번호를 적습니다. 드라이브의 다른 파일은 지우지 않습니다.
+프로그램의 '@932 = 값 (End Position)'이 15를 넘으면 가공하면 안 되므로 넣지 않고 팝업으로 알립니다.
+CNT 탭의 목록에는 O5001 꼴의 파일만 보이고, 비우기는 그 파일들만 지웁니다(폴더와 다른 파일은 그대로).
 """
 
 import calendar
@@ -115,6 +121,28 @@ MODE_DESCRIPTIONS = {
 # 하나만 가져오기(사용자 요청 2026-11-23): '파일만 가져오기 + 날짜 폴더'와 같은 동작을 따로 여닫는 작은 창에서.
 # 전날 파일을 번호 하나씩 가져올 때 메인 화면의 번호 목록·날짜·작업 모드를 건드리지 않게 합니다.
 SINGLE_IMPORT_LABEL = "하나만 가져오기"
+# CNT 탭(사용자 요청 2026-12-10): 드라이브 정리 칸의 탭. CNT를 고르면 가운데 번호 칸이 CNT 번호 칸이 되고,
+# 번호를 넣어 누르면 CNC와 같은 NC프로그램 폴더(연도·날짜 폴더)에서 찾아 G:\(CNT USB)에 넣습니다.
+#  · 내용은 고치지 않고 그대로 넣습니다(CNC용 수정 규칙·G4U2.0 추가는 하지 않음). 이름은 O5001처럼 .nc 없이.
+#  · 입력한 순서대로 연속가공.nc에 'M98 P5001' 줄을 적습니다(사용자가 준 파일 모양 그대로).
+#  · 프로그램 안의 '@932 = 8.5 (End Position)' 값이 15를 넘으면 가공하면 안 되므로 넣지 않고 팝업으로 알립니다.
+#  · 가져오기는 아무것도 지우지 않습니다. 비우기 버튼을 누를 때만 O5001 꼴의 파일을 지우고 폴더·다른 파일은 둡니다.
+#  · 목록에는 O5001 꼴의 파일만 보입니다.
+DRIVE_TAB_CNC = "cnc"
+DRIVE_TAB_CNT = "cnt"
+DRIVE_TAB_LABELS = {DRIVE_TAB_CNC: "CNC", DRIVE_TAB_CNT: "CNT"}
+CNT_DESTINATION_CANDIDATES = ("G:/",)
+CNT_LIST_FILENAME = "연속가공.nc"
+CNT_IMPORT_LABEL = "CNT 가져오기"
+CNT_IMPORT_BUTTON = "CNT 가져오기 → G:"
+CNT_NUMBER_TITLE = "CNT 번호"
+CNC_NUMBER_TITLE = "프로그램 번호"
+CNT_EMPTY_LABEL = "O번호 파일 비우기"
+CNT_END_POSITION_LIMIT = 15.0
+CNT_WAIT_STATUS = "G:\\ 연결 대기"
+# '@932 = 8.5 (End Position)'. 본문의 'X40.-@932'나 '@933=@932+4.55'는 @932 바로 뒤에 = 이 없어 걸리지 않습니다.
+CNT_END_POSITION = re.compile(rb"@932[ \t]*=(?!=)[ \t]*([^\r\n(;]*)")
+CNT_END_POSITION_NUMBER = re.compile(rb"[-+]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)")
 SYSTEM_FOLDERS = {"system volume information", "$recycle.bin"}
 CARD_MODIFIER_FILENAME = "수정10.30.py"
 # 별도 보조 파일 없이 카드에 배치할 독립 실행 스크립트입니다. 실행하지 않고 복사만 합니다.
@@ -1027,8 +1055,16 @@ def get_drive_type(destination):
     return ctypes.windll.kernel32.GetDriveTypeW(str(destination))
 
 
-def select_destination():
-    for candidate in DESTINATION_CANDIDATES:
+def drive_wait_message(candidates=None):
+    """연결된 드라이브가 없을 때의 안내. CNT 탭은 G:\\만 봅니다."""
+    if candidates is None:
+        return "F:\\ 또는 G:\\에 이동식 드라이브를 연결해 주세요."
+    return "{}에 CNT USB를 연결해 주세요.".format(
+        " 또는 ".join(candidate[:2] + "\\" for candidate in candidates))
+
+
+def select_destination(candidates=None):
+    for candidate in (DESTINATION_CANDIDATES if candidates is None else candidates):
         destination = Path(candidate)
         # Reject missing/fixed/network roots before resolve/is_dir can wait on
         # their filesystem. Retain the final removable check for the chosen card.
@@ -1037,13 +1073,17 @@ def select_destination():
         destination = destination.resolve()
         if destination.is_dir() and get_drive_type(destination) == 2:
             return destination
-    raise WorkError("F:\\ 또는 G:\\에 이동식 드라이브를 연결해 주세요.")
+    raise WorkError(drive_wait_message(candidates))
 
 
-def validate_fixed_destination(destination):
+def validate_fixed_destination(destination, candidates=None):
     if os.name != "nt":
         raise WorkError("이 프로그램은 Windows에서 실행해 주세요.")
-    if not any(destination.resolve() == Path(candidate).resolve() for candidate in DESTINATION_CANDIDATES):
+    if candidates is not None:
+        if not any(destination.resolve() == Path(candidate).resolve() for candidate in candidates):
+            raise WorkError("CNT 저장 위치는 {} 드라이브만 사용할 수 있습니다.".format(
+                " 또는 ".join(candidate[:2] + "\\" for candidate in candidates)))
+    elif not any(destination.resolve() == Path(candidate).resolve() for candidate in DESTINATION_CANDIDATES):
         raise WorkError("저장 위치는 등록된 F:\\ 또는 G:\\ 드라이브만 사용할 수 있습니다.")
     if destination.drive.casefold() == os.environ.get("SystemDrive", "C:").casefold():
         raise WorkError("Windows가 설치된 드라이브는 비울 수 없습니다.")
@@ -1105,27 +1145,35 @@ def card_modifier_signature(destination, names=None):
     return (volume_id, tuple(sorted(entries)))
 
 
-def read_drive_snapshot(on_listing=None):
-    """Read-only USB probes; called by the single refresh worker, never by Tk."""
+def read_drive_snapshot(on_listing=None, cnt=False):
+    """Read-only USB probes; called by the single refresh worker, never by Tk.
+
+    cnt=True 는 CNT 탭: G:\\만 보고, 목록에는 O5001 꼴의 파일만 담습니다(폴더·다른 파일은 드라이브에 그대로 있고
+    목록에만 안 나옵니다). CNC용 수정 스크립트(수정10.30)는 살피지 않습니다.
+    """
     try:
-        destination = select_destination()
+        destination = select_destination(CNT_DESTINATION_CANDIDATES) if cnt else select_destination()
     except WorkError:
         destination = None
     snapshot = {"destination": destination, "labels": [], "paths": [],
-                "status": "드라이브 연결 대기", "modifier_signature": None,
-                "modifier_error": None}
+                "status": CNT_WAIT_STATUS if cnt else "드라이브 연결 대기", "modifier_signature": None,
+                "modifier_error": None, "cnt": bool(cnt)}
     if destination is None:
         return snapshot
     try:
         with os.scandir(destination) as entries:
             items = [(entry.name, entry.is_dir(follow_symlinks=False), entry.is_symlink())
                      for entry in entries]
+        if cnt:
+            items = [item for item in items if not item[1] and not item[2] and is_cnt_program_name(item[0])]
         items.sort(key=lambda item: (not item[1], item[0].casefold()))
         snapshot["labels"] = [("[링크] " if link else "[폴더] " if folder else "") + name
                               for name, folder, link in items]
         snapshot["paths"] = [destination / name for name, _, _ in items]
         folder_count = sum(folder for _, folder, _ in items)
         status = "파일 {}개 · 폴더 {}개".format(len(items) - folder_count, folder_count) if items else "비어 있음"
+        if cnt:
+            status = "O번호 파일 {}개".format(len(items)) if items else "O번호 파일 없음"
         drive_label = destination.drive + "\\" if destination.drive else str(destination)
         snapshot["status"] = "{} 연결됨 · {}".format(drive_label, status)
     except OSError as error:
@@ -1137,6 +1185,8 @@ def read_drive_snapshot(on_listing=None):
         # The directory is already usable; volume/script metadata may still
         # take time. Publish a separate dict so the worker cannot mutate it.
         on_listing(dict(snapshot))
+    if cnt:
+        return snapshot
     try:
         # The list and signature share this enumeration; writes still perform
         # their own fresh signature and volume validation in sync_card_modifier.
@@ -1433,7 +1483,7 @@ def selected_list_name(list_number):
     return "O" + list_number
 
 
-def parse_numbers(line):
+def parse_numbers(line, reserved=LIST_NUMBERS):
     numbers = []
     for token in re.split(r"[\s,;]+", line.strip()):
         if not token:
@@ -1442,7 +1492,7 @@ def parse_numbers(line):
         if not match:
             raise WorkError("잘못된 번호: {} (예: O1234 또는 1234)".format(token))
         number = match.group(1).zfill(4)
-        if number in LIST_NUMBERS:
+        if number in reserved:
             raise WorkError("O{}는 리스트 파일 이름이므로 가져올 번호로 사용할 수 없습니다.".format(number))
         numbers.append(number)
     if not numbers:
@@ -1486,14 +1536,15 @@ def find_candidates(roots, numbers):
     return found
 
 
-def select_candidates(roots, numbers, chooser=None, create_list=True, list_number=DEFAULT_LIST_NUMBER):
+def select_candidates(roots, numbers, chooser=None, create_list=True, list_number=DEFAULT_LIST_NUMBER,
+                      list_label=None):
     found = find_candidates(roots, numbers)
     missing = ["O" + number for number in numbers if not found[number]]
     if missing:
         print("찾지 못한 프로그램: {}".format(", ".join(missing)))
         if create_list:
             print("이 번호들은 파일 가져오기를 건너뛰고 {}의 호출 목록에는 포함합니다.".format(
-                selected_list_name(list_number)))
+                selected_list_name(list_number) if list_label is None else list_label))
         else:
             print("찾지 못한 번호는 건너뛰고 나머지 파일만 가져옵니다.")
     selected = []
@@ -1723,13 +1774,15 @@ def output_snapshot(target):
 
 
 def execute_items(items, roots, destination, allow_overwrite=False, requested_numbers=None, create_list=True,
-                  list_number=DEFAULT_LIST_NUMBER):
-    """모드에 해당하는 결과만 저장/검증합니다. 원본은 그대로 유지합니다."""
+                  list_number=DEFAULT_LIST_NUMBER, list_file=None):
+    """모드에 해당하는 결과만 저장/검증합니다. 원본은 그대로 유지합니다.
+
+    list_file=(이름, 내용)을 주면 O3999 대신 그 파일을 리스트로 씁니다(CNT 탭의 연속가공.nc)."""
     numbers = ([item["number"] for item in items] if requested_numbers is None
                else list(requested_numbers))
     if not numbers:
         raise WorkError("처리할 번호가 없습니다.")
-    list_name = selected_list_name(list_number)
+    list_name = selected_list_name(list_number) if list_file is None else list_file[0]
     if roots or items:
         _, destination = validate_paths(roots, destination)
     else:
@@ -1739,7 +1792,7 @@ def execute_items(items, roots, destination, allow_overwrite=False, requested_nu
     if create_list:
         if any(target == list_target for target, _ in outputs):
             raise WorkError("가져올 파일 이름이 리스트 파일 이름과 겹칩니다: {}".format(list_name))
-        outputs.append((list_target, generate_o3999(numbers)))
+        outputs.append((list_target, generate_o3999(numbers) if list_file is None else list_file[1]))
     # 오류가 나면 복구할 기존 내용은 작업 중 메모리에만 유지합니다.
     previous = {target: output_snapshot(target) for target, _ in outputs}
     conflicts = [str(path) for path, data in previous.items()
@@ -1892,11 +1945,11 @@ def show_alarms(alarms, popup=True):
         ctypes.windll.user32.MessageBoxW(0, "\n".join(alarms), "알람 발생 - 프로그램 확인 필요", 0x30)
 
 
-def missing_program_warnings(numbers, list_created=True, list_number=DEFAULT_LIST_NUMBER):
+def missing_program_warnings(numbers, list_created=True, list_number=DEFAULT_LIST_NUMBER, list_label=None):
     if not numbers:
         return []
     detail = ("해당 번호는 {}에 포함했지만 프로그램 파일은 가져오지 못했습니다.".format(
-                  selected_list_name(list_number))
+                  selected_list_name(list_number) if list_label is None else list_label)
               if list_created else "해당 번호의 프로그램 파일은 가져오지 못했습니다.")
     return ["검색 폴더에서 매칭되는 파일을 찾지 못했습니다:\n{}\n{}".format(
         ", ".join("O" + number for number in numbers), detail)]
@@ -1957,6 +2010,150 @@ def run_batch(roots, destination, numbers, chooser=None, popup=True, mode=MODE_B
     if not warnings:
         print("알람 없이 모든 작업을 완료했습니다.")
     return result
+
+
+def is_cnt_program_name(name):
+    """CNT USB에 넣는 프로그램 파일의 이름 꼴: O + 숫자 4자리, 확장자 없음(예: O5001)."""
+    return re.fullmatch(r"[oO][0-9]{4}", str(name)) is not None
+
+
+def cnt_end_positions(raw):
+    """프로그램 안의 '@932 = 값' 대입을 모두 찾아 값을 돌려줍니다. 숫자로 읽을 수 없는 대입은 None."""
+    values = []
+    for match in CNT_END_POSITION.finditer(raw):
+        text = match.group(1).strip()
+        values.append(float(text.decode("ascii")) if CNT_END_POSITION_NUMBER.fullmatch(text) else None)
+    return values
+
+
+def cnt_number_text(value):
+    """8.5 → '8.5', 16.0 → '16', 15.00001 → '15.00001'."""
+    return "{:.10g}".format(value)
+
+
+def generate_cnt_list(numbers):
+    """연속가공.nc: 입력한 순서대로 M98 P번호. 사용자가 준 파일과 같은 모양(줄 끝 CRLF, 마지막 % 뒤 줄바꿈 없음)."""
+    lines = ["%", ""] + ["M98 P{}".format(number) for number in numbers] + ["", "M30", "%"]
+    return "\r\n".join(lines).encode("ascii")
+
+
+def prepare_cnt_items(selected, destination):
+    """CNT 프로그램은 내용을 고치지 않고 그대로 넣습니다. @932(End Position)가 15를 넘는 파일은 넣지 않습니다."""
+    items, blocked = [], []
+    for number, source in selected:
+        raw = source.read_bytes()
+        if not raw:
+            raise WorkError("빈 프로그램 파일입니다: {}".format(source))
+        values = cnt_end_positions(raw)
+        over = [value for value in values if value is not None and value > CNT_END_POSITION_LIMIT]
+        if over:
+            blocked.append({"number": number, "source": source, "value": max(over)})
+            continue
+        alarms = []
+        if not values or any(value is None for value in values):
+            alarms.append("{} → @932(End Position) 값을 읽지 못해 {} 초과 여부를 확인하지 못했습니다. "
+                          "파일은 넣었으니 직접 확인해 주세요.".format(
+                              source.name, cnt_number_text(CNT_END_POSITION_LIMIT)))
+        items.append({"number": number, "source": source, "original": raw,
+                      "target": destination / ("O" + number), "modified": raw, "alarms": alarms})
+    return items, blocked
+
+
+def cnt_warnings(result):
+    """CNT 가져오기가 끝난 뒤 팝업에 띄울 글. 가공 금지(@932 초과)를 맨 앞에 둡니다."""
+    warnings = []
+    if result["blocked"]:
+        warnings.append("@932(End Position)가 {}를 넘어 가공하면 안 됩니다.\n{}\n드라이브에 넣지 않았고 {}에서도 뺐습니다.".format(
+            cnt_number_text(CNT_END_POSITION_LIMIT),
+            "\n".join("  {} → @932 = {}".format(entry["source"].name, cnt_number_text(entry["value"]))
+                      for entry in result["blocked"]),
+            CNT_LIST_FILENAME))
+    return (warnings + missing_program_warnings(result["missing_numbers"], result["list_created"],
+                                                list_label=CNT_LIST_FILENAME)
+            + result["alarms"])
+
+
+def run_cnt_batch(roots, destination, numbers, chooser=None, popup=True):
+    """CNT 가져오기: 날짜 폴더에서 찾은 파일을 그대로 G:\\에 넣고, 입력한 순서대로 연속가공.nc를 씁니다.
+
+    드라이브의 다른 파일은 지우지 않습니다(같은 이름의 O번호 파일과 연속가공.nc만 새 것으로 바뀜).
+    """
+    roots = resolve_date_search_folders(roots)
+    roots, destination = validate_paths(roots, destination)
+    validate_fixed_destination(destination, CNT_DESTINATION_CANDIDATES)
+    print("\n작업: " + CNT_IMPORT_LABEL)
+    # 호출 순서는 입력 그대로 유지하고, 같은 번호의 파일은 한 번만 가져옵니다.
+    requested_numbers = list(numbers)
+    print("검색 중...")
+    selected = select_candidates(roots, list(dict.fromkeys(requested_numbers)), chooser=chooser,
+                                 create_list=True, list_label=CNT_LIST_FILENAME)
+    items, blocked = prepare_cnt_items(selected, destination)
+    blocked_numbers = {entry["number"] for entry in blocked}
+    listed = [number for number in requested_numbers if number not in blocked_numbers]
+    if blocked:
+        print("\n[가공 금지 · @932(End Position)가 {}를 넘음 · 넣지 않음]".format(
+            cnt_number_text(CNT_END_POSITION_LIMIT)))
+        for entry in blocked:
+            print("  {} → @932 = {}".format(entry["source"], cnt_number_text(entry["value"])))
+    if items:
+        print("\n[가져오기 목록 · 내용 수정 없음]")
+        for item in items:
+            print("  {} → {}".format(item["source"], item["target"]))
+    if listed:
+        result = execute_items(items, roots, destination, allow_overwrite=True, requested_numbers=listed,
+                               create_list=True, list_file=(CNT_LIST_FILENAME, generate_cnt_list(listed)))
+    else:
+        # 넣을 번호가 하나도 남지 않으면 드라이브를 건드리지 않습니다.
+        result = {"alarms": [], "copied_sources": [], "list_created": False, "list_number": DEFAULT_LIST_NUMBER}
+    matched_numbers = {item["number"] for item in items}
+    result["missing_numbers"] = [number for number in dict.fromkeys(requested_numbers)
+                                 if number not in matched_numbers and number not in blocked_numbers]
+    result["blocked"] = blocked
+    result["listed_numbers"] = listed
+    result["list_name"] = CNT_LIST_FILENAME
+    if listed:
+        print("\n완료: {}개 파일 + {} 저장 ({})".format(
+            len(items), CNT_LIST_FILENAME, " → ".join("M98 P" + number for number in listed)))
+    else:
+        print("\n넣을 번호가 남지 않아 드라이브의 파일과 {}는 바꾸지 않았습니다.".format(CNT_LIST_FILENAME))
+    print("저장 위치: " + str(destination))
+    print("원본 파일과 폴더는 그대로 유지했습니다.")
+    warnings = cnt_warnings(result)
+    show_alarms(warnings, popup=popup)
+    if not warnings:
+        print("알람 없이 모든 작업을 완료했습니다.")
+    return result
+
+
+def empty_cnt_programs(destination):
+    """CNT 탭의 비우기: 드라이브 바로 아래의 O5001 꼴 파일만 지웁니다. 폴더와 다른 파일은 그대로 둡니다."""
+    destination = Path(destination).resolve()
+    validate_fixed_destination(destination, CNT_DESTINATION_CANDIDATES)
+    if not destination.is_dir():
+        raise WorkError("저장 드라이브를 찾을 수 없습니다: {}".format(destination))
+    print("{} 대상: {}".format(CNT_EMPTY_LABEL, destination))
+    with os.scandir(destination) as entries:
+        names = sorted(entry.name for entry in entries
+                       if is_cnt_program_name(entry.name) and entry.is_file(follow_symlinks=False)
+                       and not is_link(destination / entry.name))
+    if not names:
+        print("지울 O번호 파일이 없습니다.")
+        return {"cleared_entries": 0}
+    deleted, errors = [], []
+    for name in names:
+        # 지우기 직전에 한 번 더 이름을 확인합니다(O + 숫자 4자리가 아닌 것은 손대지 않음).
+        if not is_cnt_program_name(name):
+            continue
+        try:
+            (destination / name).unlink()
+            deleted.append(name)
+        except OSError as error:
+            errors.append("{}: {}".format(name, error))
+    if errors:
+        raise WorkError("{}개 파일 삭제 완료. 다음 파일은 지우지 못했습니다:\n{}".format(len(deleted), "\n".join(errors)))
+    print("완료: O번호 파일 {}개를 지웠습니다 ({}).".format(len(deleted), ", ".join(deleted)))
+    print("폴더와 다른 파일은 그대로 두었습니다.")
+    return {"cleared_entries": len(deleted)}
 
 
 def open_drive_path(path):
@@ -3563,6 +3760,7 @@ class IntegrationApp:
         self.drive_snapshot = None
         self.drive_select_path = None
         self.drive_action_pending = None
+        self.drive_tab = DRIVE_TAB_CNC   # 드라이브 정리 칸의 탭. 켤 때는 늘 CNC(예전 그대로)
         self.machine_samples = {}
         self.machine_failures = set()
         self.machine_conflicts = set()
@@ -3753,8 +3951,8 @@ class IntegrationApp:
         self.number_card = inputs
         inputs.columnconfigure(0, weight=1)
         inputs.rowconfigure(1, weight=1)
-        ttk.Label(inputs, text="프로그램 번호", style="Section.TLabel").grid(
-            row=0, column=0, sticky="w", pady=(0, 6))
+        self.number_title = ttk.Label(inputs, text=CNC_NUMBER_TITLE, style="Section.TLabel")
+        self.number_title.grid(row=0, column=0, sticky="w", pady=(0, 6))
         self.number_input = tk.Text(inputs, width=12, height=8, font=("Consolas", 12), wrap="word", undo=True,
                                     background="#050a14", foreground="#eaf0fc", insertbackground="#8db3ff",
                                     selectbackground="#1d3f86", selectforeground="#eaf0fc", relief="flat",
@@ -4393,12 +4591,23 @@ class IntegrationApp:
         drive_header.columnconfigure(0, weight=1, uniform="drive_tools")
         drive_header.columnconfigure(1, weight=1, uniform="drive_tools")
         ttk.Label(drive_header, text="드라이브 정리", style="Section.TLabel").grid(row=0, column=0, columnspan=2, sticky="w")
+        # CNC · CNT 탭(사용자 요청 2026-12-10). CNT를 고르면 G:\\의 O번호 파일만 보이고 번호 칸·실행·비우기가 CNT용이 됩니다.
+        drive_tabs = ttk.Frame(drive_header, style="Card.TFrame", borderwidth=0)
+        drive_tabs.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(8, 0))
+        self.drive_tab_buttons = {}
+        for column, (key, label) in enumerate(DRIVE_TAB_LABELS.items()):
+            drive_tabs.columnconfigure(column, weight=1, uniform="drive_tabs")
+            button = ttk.Button(drive_tabs, text=label, width=0, takefocus=0,
+                                style="Selected.AppTab.TButton" if key == self.drive_tab else "AppTab.TButton",
+                                command=lambda selected=key: self.select_drive_tab(selected))
+            button.grid(row=0, column=column, sticky="ew")
+            self.drive_tab_buttons[key] = button
         self.drive_add_button = ttk.Button(drive_header, text="추가", width=0, style="DriveSmall.TButton",
                                             command=self.choose_drive_files)
-        self.drive_add_button.grid(row=1, column=0, sticky="ew", padx=(0, 4), pady=(10, 0))
+        self.drive_add_button.grid(row=2, column=0, sticky="ew", padx=(0, 4), pady=(10, 0))
         self.drive_refresh_button = ttk.Button(drive_header, text="새로고침", width=0, style="DriveSmall.TButton",
                                                 command=self.refresh_drive_manual)
-        self.drive_refresh_button.grid(row=1, column=1, sticky="ew", padx=(4, 0), pady=(10, 0))
+        self.drive_refresh_button.grid(row=2, column=1, sticky="ew", padx=(4, 0), pady=(10, 0))
         self.drive_contents_status = tk.StringVar(value="드라이브 연결 대기")
         self.drive_status_label = self.make_stable_status_label(
             drive_card, self.drive_contents_status, "Caption.TLabel", width=1, anchor="w")
@@ -5095,11 +5304,53 @@ class IntegrationApp:
         entry.focus_set()
         entry.icursor('end')
 
+    def cnt_active(self):
+        """드라이브 정리 칸에서 CNT 탭을 고른 상태인지."""
+        return getattr(self, "drive_tab", DRIVE_TAB_CNC) == DRIVE_TAB_CNT
+
+    def drive_candidates(self):
+        """지금 탭이 보는 드라이브. CNC는 예전 그대로(None = F:\\ 우선, 없으면 G:\\), CNT는 G:\\만."""
+        return CNT_DESTINATION_CANDIDATES if self.cnt_active() else None
+
+    def select_drive_tab(self, selected):
+        """드라이브 정리 칸의 탭을 바꿉니다. 작업 중에는 바꾸지 않습니다."""
+        if selected not in DRIVE_TAB_LABELS or selected == self.drive_tab or self.busy:
+            return
+        if defer_ime_commit(self.window, lambda: self.select_drive_tab(selected)):
+            return
+        self.drive_tab = selected
+        cnt = self.cnt_active()
+        for key, button in self.drive_tab_buttons.items():
+            button.configure(style="Selected.AppTab.TButton" if key == selected else "AppTab.TButton")
+        self.number_title.configure(text=CNT_NUMBER_TITLE if cnt else CNC_NUMBER_TITLE)
+        # 하나만 가져오기는 CNC용(수정 규칙 적용)이라 CNT 탭에서는 닫고 잠급니다.
+        if cnt:
+            self.single_import.close()
+        self.single_import_button.configure(state="disabled" if cnt else "normal")
+        # 앞 탭의 드라이브·목록으로 새 탭의 작업이 시작되지 않게, 목록을 비우고 새로 읽습니다.
+        self.cancel_drive_action()
+        self.destination = None
+        self.drive_snapshot = None
+        self.card_modifier_signature = None
+        self.drive_contents.delete(0, "end")
+        self.drive_item_paths = []
+        self.drive_contents_signature = None
+        self.drive_contents_status.set(CNT_WAIT_STATUS if cnt else "드라이브 연결 대기")
+        self.empty_button.configure(text=CNT_EMPTY_LABEL if cnt else "드라이브 비우기")
+        # CNT 가져오기는 늘 파일 + 연속가공.nc 이므로 CNT 탭에서는 작업 모드를 잠급니다(고른 모드는 그대로 남음).
+        for button in self.mode_buttons:
+            button.configure(state="disabled" if cnt else "normal")
+        self.update_mode()
+        self.refresh_destination(invalidate=True)
+
     def update_mode(self):
         mode = self.mode.get()
-        self.folder_input.configure(state="disabled" if self.busy or mode == MODE_LIST else "normal")
-        self.year_input.configure(state="disabled" if self.busy or mode == MODE_LIST else "normal")
-        self.import_button.configure(text=MODE_LABELS[mode])
+        cnt = self.cnt_active()
+        # CNT 가져오기는 늘 날짜 폴더에서 찾으므로 CNT 탭에서는 작업 모드와 상관없이 날짜 칸을 엽니다.
+        dated = cnt or mode != MODE_LIST
+        self.folder_input.configure(state="disabled" if self.busy or not dated else "normal")
+        self.year_input.configure(state="disabled" if self.busy or not dated else "normal")
+        self.import_button.configure(text=CNT_IMPORT_BUTTON if cnt else MODE_LABELS[mode])
         for button in self.list_buttons:
             button.configure(state="disabled" if self.busy or mode == MODE_FILES else "normal")
         self.mode_help.set(MODE_DESCRIPTIONS[mode].format(list_name=selected_list_name(self.list_number.get())))
@@ -5119,12 +5370,14 @@ class IntegrationApp:
         generation = self.drive_refresh_generation
         self.drive_refresh_loading = True
         self.drive_refresh_pending = False
+        cnt = self.cnt_active()   # 탭을 바꾸면 세대가 올라가 앞 탭의 결과는 버려집니다
 
         def read():
             snapshot, error = None, None
             try:
-                snapshot = read_drive_snapshot(
-                    on_listing=lambda listing: self.events.put(("drive_listing", generation, listing)))
+                on_listing = lambda listing: self.events.put(("drive_listing", generation, listing))
+                snapshot = (read_drive_snapshot(on_listing=on_listing, cnt=True) if cnt
+                            else read_drive_snapshot(on_listing=on_listing))
             except Exception as caught:
                 error = caught
             self.events.put(("drive_refreshed", generation, snapshot, error))
@@ -5180,6 +5433,9 @@ class IntegrationApp:
         else:
             self.destination_text.set(str(self.destination))
             self.empty_button.configure(text="{} 드라이브 비우기".format(self.destination.drive or self.destination))
+        if self.cnt_active():
+            # CNT 탭의 비우기는 O번호 파일만 지웁니다(empty_cnt_programs).
+            self.empty_button.configure(text=CNT_EMPTY_LABEL)
         self.reserve_empty_button_width()
         self.apply_drive_contents(snapshot)
 
@@ -5194,7 +5450,8 @@ class IntegrationApp:
             holder = button.master
         except Exception:
             return
-        labels = ["드라이브 비우기"] + ["{} 드라이브 비우기".format(item[:2]) for item in DESTINATION_CANDIDATES]
+        labels = (["드라이브 비우기"] + ["{} 드라이브 비우기".format(item[:2]) for item in DESTINATION_CANDIDATES]
+                  + [CNT_EMPTY_LABEL])   # 탭을 바꿔도 칸 폭이 달라지지 않게 CNT 탭의 글자도 미리 잽니다
         if text not in labels:
             labels.append(text)
         widest = 0
@@ -5262,7 +5519,7 @@ class IntegrationApp:
             return
         if self.destination is None:
             self.status.set("드라이브 연결 대기")
-            self.messagebox.showerror("저장 드라이브 확인", "F:\\ 또는 G:\\에 이동식 드라이브를 연결해 주세요.",
+            self.messagebox.showerror("저장 드라이브 확인", drive_wait_message(self.drive_candidates()),
                                       parent=self.window)
             return
         action(self.destination)
@@ -5276,6 +5533,8 @@ class IntegrationApp:
 
     def check_card_modifier(self):
         self.card_modifier_pending = False
+        if self.cnt_active():
+            return   # CNT USB에는 CNC용 수정 스크립트를 넣지 않습니다
         washing = getattr(self, "wash_app", None)
         if self.busy or self.drive_refresh_loading or (washing is not None and washing.busy):
             return
@@ -5383,10 +5642,13 @@ class IntegrationApp:
 
     def require_current_drive(self, destination):
         if destination is None:
-            raise WorkError("F:\\ 또는 G:\\에 이동식 드라이브를 연결해 주세요.")
+            raise WorkError(drive_wait_message(self.drive_candidates()))
         if destination != self.destination:
             raise WorkError("드라이브가 변경되었습니다. 현재 목록을 확인한 뒤 다시 시도해 주세요.")
-        validate_fixed_destination(destination)
+        if self.cnt_active():
+            validate_fixed_destination(destination, CNT_DESTINATION_CANDIDATES)
+        else:
+            validate_fixed_destination(destination)
         return destination
 
     @staticmethod
@@ -5684,13 +5946,18 @@ class IntegrationApp:
             button = getattr(self, name, None)
             if button is not None:
                 button.configure(state=state)
-        for button in self.mode_buttons:
+        for button in getattr(self, "drive_tab_buttons", {}).values():
             button.configure(state=state)
+        cnt = self.cnt_active()
+        for button in self.mode_buttons:
+            # CNT 가져오기는 늘 파일 + 연속가공.nc 이므로 CNT 탭에서는 작업 모드를 고르지 않습니다.
+            button.configure(state="disabled" if value or cnt else "normal")
         for button in self.list_buttons:
             button.configure(state="disabled" if value or self.mode.get() == MODE_FILES else "normal")
         self.number_input.configure(state=state)
-        self.folder_input.configure(state="disabled" if value or self.mode.get() == MODE_LIST else "normal")
-        self.year_input.configure(state="disabled" if value or self.mode.get() == MODE_LIST else "normal")
+        dated = cnt or self.mode.get() != MODE_LIST
+        self.folder_input.configure(state="disabled" if value or not dated else "normal")
+        self.year_input.configure(state="disabled" if value or not dated else "normal")
         self.status.set(label)
         panel = getattr(self, "single_import", None)
         if panel is not None:
@@ -5725,6 +5992,9 @@ class IntegrationApp:
         self.cancel_drive_action()
         if defer_ime_commit(self.window, self.start_import):return
         if self.busy:
+            return
+        if self.cnt_active():
+            self.start_cnt_import()
             return
         mode = self.mode.get()
         list_number = self.list_number.get()
@@ -5768,6 +6038,44 @@ class IntegrationApp:
 
         self.run_with_current_drive(begin)
 
+    def start_cnt_import(self):
+        """CNT 탭의 실행: 번호 칸의 번호를 날짜 폴더에서 찾아 G:\\에 넣고 연속가공.nc를 씁니다(run_cnt_batch)."""
+        text = self.number_input.get("1.0", "end").strip()
+        if not text:
+            self.messagebox.showinfo("번호 입력", "CNT 프로그램 번호를 입력해 주세요.", parent=self.window)
+            return
+        try:
+            numbers = parse_numbers(text, reserved=())
+        except WorkError as error:
+            self.messagebox.showerror("번호 확인", str(error), parent=self.window)
+            return
+        try:
+            selected_year = parse_program_year(self.year_input.get())
+        except WorkError as error:
+            self.messagebox.showerror("연도 확인", str(error), parent=self.window)
+            return
+        try:
+            roots = date_search_folders(self.folder_input.get(), selected_year, base_root=self.program_base_root)
+        except WorkError as error:
+            self.messagebox.showerror("날짜 폴더 확인", str(error), parent=self.window)
+            return
+        chooser = lambda number, paths: self.request_ui(self.choose_candidate, number, paths)
+
+        def input_state():
+            return (self.drive_tab, self.number_input.get("1.0", "end").strip(),
+                    self.year_input.get(), self.folder_input.get(), self.program_base_root)
+
+        requested_inputs = input_state()
+
+        def begin(destination):
+            if input_state() != requested_inputs:
+                self.status.set("입력 내용이 바뀌어 작업을 취소했습니다 · 다시 눌러 주세요.")
+                return
+            self.start_job(CNT_IMPORT_LABEL, lambda: run_cnt_batch(
+                roots, destination, numbers, chooser=chooser, popup=False))
+
+        self.run_with_current_drive(begin)
+
     def import_shortcut(self, event):
         self.start_import()
         return "break"
@@ -5778,7 +6086,7 @@ class IntegrationApp:
         리스트 파일은 만들지 않고, 메인 화면의 번호 목록·날짜 폴더·작업 모드는 읽지도 바꾸지도 않습니다.
         """
         self.cancel_drive_action()
-        if self.busy:
+        if self.busy or self.cnt_active():
             return
         numbers = list(numbers)
         list_number = self.list_number.get()
@@ -5810,6 +6118,11 @@ class IntegrationApp:
         # 번호 처리 함수와 연결하지 않는 별도의 버튼 동작입니다.
         self.cancel_drive_action()
         if self.busy:
+            return
+        if self.cnt_active():
+            # CNT 탭: O5001 꼴의 파일만 지웁니다. 폴더와 다른 파일은 그대로 둡니다.
+            self.run_with_current_drive(lambda destination: self.start_job(
+                CNT_EMPTY_LABEL, lambda: empty_cnt_programs(destination)))
             return
         self.run_with_current_drive(lambda destination: self.start_job(
             "드라이브 비우기", lambda: empty_fixed_drive(destination)))
@@ -5914,6 +6227,13 @@ class IntegrationApp:
                                 + result["alarms"])
                     if warnings:
                         self.messagebox.showwarning("프로그램 확인 필요", "\n".join(warnings), parent=self.window)
+                elif name == CNT_IMPORT_LABEL:
+                    self.number_input.delete("1.0", "end")
+                    warnings = cnt_warnings(result)
+                    if warnings:
+                        self.messagebox.showwarning(
+                            "CNT 가공 금지 · @932 확인" if result["blocked"] else "프로그램 확인 필요",
+                            "\n\n".join(warnings), parent=self.window)
                 panel = getattr(self, "single_import", None)
                 if name == SINGLE_IMPORT_LABEL and panel is not None:
                     # 하나만 가져오기: 메인 화면의 번호 목록은 그대로 두고, 결과는 그 창에 적습니다.
@@ -6142,7 +6462,7 @@ class IntegrationApp:
 
 
 
-SUITE_APP_VERSION = '2026.12.10.1'
+SUITE_APP_VERSION = '2026.12.10.2'
 SUITE_UPDATE_PROTOCOL = 1
 SuiteUpdater = ...  # build: tools/build_app.py
 def suite_update_marker():
