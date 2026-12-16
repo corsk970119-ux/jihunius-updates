@@ -730,6 +730,19 @@ class WorkError(Exception):
     pass
 
 
+def handover_change_text(changed, now=None):
+    """인수인계 버튼 옆 글자: '최근 수정 오늘 08:34'. 시각은 이 PC의 시간대로 적습니다."""
+    if changed is None:
+        return ""
+    now = now or datetime.now().astimezone()
+    if now.tzinfo is None:
+        now = now.astimezone()
+    local = changed.astimezone(now.tzinfo)
+    days = (now.date() - local.date()).days
+    day = "오늘" if days <= 0 else "어제" if days == 1 else "{}/{}".format(local.month, local.day)
+    return "최근 수정 {} {:%H:%M}".format(day, local)
+
+
 class LegacyHandoverStore:
     """카드의 NC 자료와 별도로 인수인계 내용만 보관합니다."""
     def __init__(self, path=None):
@@ -972,13 +985,17 @@ class HandoverStore:
                             self._read_record(target)
             self._migrated = True
 
+    last_change = None
+
     def load(self):
         with self._errors("불러오기"):
+            self.last_change = None
             self._folder()
             self._migrate_legacy()
             if not self._folder():
                 return []
             notes = []
+            latest = None
             with os.scandir(self.path) as entries:
                 paths = [self.path / entry.name for entry in entries
                          if re.fullmatch(r"[0-9a-f]{32}\.json", entry.name)]
@@ -986,8 +1003,27 @@ class HandoverStore:
                 note = self._read_record(path)
                 if not note["deleted"]:
                     notes.append(note)
+                changed = self._changed_at(note, path)
+                if changed is not None and (latest is None or changed > latest):
+                    latest = changed
+            # 인수인계 버튼 옆에 적는 '마지막으로 바뀐 때'(작성·수정·삭제 중 가장 나중, 사용자 요청 2026-12-17).
+            self.last_change = latest
             return sorted(notes, key=lambda note: (datetime.fromisoformat(note["created_at"]).timestamp(), note["id"]),
                           reverse=True)
+
+    @staticmethod
+    def _changed_at(note, path):
+        """그 항목이 마지막으로 바뀐 때(UTC). 예전 버전이 남긴 삭제 표시는 시각이 없어 파일의 수정 시각을 씁니다."""
+        try:
+            value = note.get("updated_at")
+            if isinstance(value, str):
+                changed = datetime.fromisoformat(value)
+                return changed if changed.tzinfo is not None else changed.astimezone()
+            if note["deleted"]:
+                return datetime.fromtimestamp(path.stat().st_mtime, timezone.utc)
+        except (OSError, ValueError, OverflowError):
+            pass
+        return None
 
     def add(self, title, content, note_id=None):
         title, content = self.validate(title, content)
@@ -1032,7 +1068,8 @@ class HandoverStore:
             with self._record_lock(note.get("id")):
                 current = self._current_for_change(note)
                 # 내용은 지우고 ID만 남겨 예전 로컬 DB의 메모가 재실행 시 되살아나지 않게 합니다.
-                self._write_record({"version": 1, "id": current["id"], "revision": uuid.uuid4().hex, "deleted": True})
+                self._write_record({"version": 1, "id": current["id"], "revision": uuid.uuid4().hex, "deleted": True,
+                                    "updated_at": datetime.now(timezone.utc).isoformat(timespec="microseconds")})
 
 
 def contained(path, parent):
@@ -3928,6 +3965,9 @@ class IntegrationApp:
         self.handover_toggle = ttk.Button(navigation_row, text="인수인계 ▸", command=self.toggle_handover,
                                           style="HandoverToggle.TButton")
         self.handover_toggle.place(relx=0.7, rely=0.5, anchor="center")
+        # 인수인계가 마지막으로 바뀐 때(작성·수정·삭제). 오른쪽 상태 칸과 겹치면 숨깁니다.
+        self.handover_last_change = None
+        self.handover_time_label = ttk.Label(navigation_row, text="", style="Caption.TLabel")
         # 업데이트 알림 버튼은 제목 줄 오른쪽. before=로 왼쪽 버튼들보다 먼저 자리를 받아
         # 창이 좁아도 잘리지 않습니다. 상태 표시는 탭 줄 오른쪽에 둡니다.
         self.header_actions = ttk.Frame(title_row)
@@ -4850,11 +4890,28 @@ class IntegrationApp:
             # 위 줄 '소재 사용량 조사' 버튼과 왼쪽·오른쪽 끝을 맞춥니다.
             left = anchor_button.winfo_rootx() - header.winfo_rootx()
             self.handover_toggle.place(relx=0, x=left, width=anchor_button.winfo_width(), rely=0.5, anchor="w")
+            end = left + anchor_button.winfo_width()
+        else:
+            last_tab = self.tab_buttons['mes']
+            left = last_tab.winfo_rootx() + last_tab.winfo_width() - header.winfo_rootx()
+            right = header.winfo_width()
+            center = round((left + right) / 2)
+            self.handover_toggle.place(relx=0, x=center, rely=0.5, anchor="center")
+            end = center + self.handover_toggle.winfo_reqwidth() // 2
+        self.place_handover_time(header, end)
+
+    def place_handover_time(self, header, end):
+        label = getattr(self, "handover_time_label", None)
+        if label is None or not label.winfo_exists():
             return
-        last_tab = self.tab_buttons['mes']
-        left = last_tab.winfo_rootx() + last_tab.winfo_width() - header.winfo_rootx()
-        right = header.winfo_width()
-        self.handover_toggle.place(relx=0, x=round((left + right) / 2), rely=0.5, anchor="center")
+        status = getattr(self, "header_status_label", None)
+        limit = (status.winfo_rootx() - header.winfo_rootx() if status is not None and status.winfo_ismapped()
+                 else header.winfo_width())
+        x = end + 10
+        if not label.cget("text") or x + label.winfo_reqwidth() > limit - 8:
+            label.place_forget()
+            return
+        label.place(relx=0, x=x, rely=0.5, anchor="w")
 
     def show_machine_details(self, machine):
         dialog = self.machine_detail_dialog
@@ -4978,6 +5035,12 @@ class IntegrationApp:
             text = "인수인계 " + arrow
         self.handover_toggle.configure(text=text, style="HandoverNotice.TButton"
                                         if count or self.handover_read_error else "HandoverToggle.TButton")
+        label = getattr(self, "handover_time_label", None)
+        if label is not None:
+            text = handover_change_text(getattr(self, "handover_last_change", None))
+            if text != label.cget("text"):
+                label.configure(text=text)
+                self.position_handover_button()
 
     def hold_handover_content(self):
         """인수인계를 펼치고 접는 동안 오른쪽 칸(머리줄·탭 화면)의 폭을 지금 값으로 붙들어 둡니다.
@@ -5076,15 +5139,16 @@ class IntegrationApp:
         store = self.handover_store
 
         def load():
-            notes, error = None, None
+            notes, error, latest = None, None, None
             try:
                 notes = store.load()
+                latest = getattr(store, "last_change", None)
             except Exception as caught:
                 error = caught
-            self.events.put(("handover_loaded", store, notes, error))
+            self.events.put(("handover_loaded", store, notes, error, latest))
         threading.Thread(target=load, daemon=True).start()
 
-    def finish_handover_load(self, store, notes, error):
+    def finish_handover_load(self, store, notes, error, latest=None):
         self.handover_loading = False
         if store is not self.handover_store or self.handover_refresh_pending:
             self.handover_refresh_pending = False
@@ -5110,6 +5174,10 @@ class IntegrationApp:
                 self.handover_tree.selection_set(selection[0])
             self.handover_signature = signature
         self.handover_status.set("총 {}건".format(len(notes)) if notes else "등록된 사항이 없습니다.")
+        if latest is None and notes:
+            latest = max((HandoverStore._changed_at(note, None) for note in notes),
+                         key=lambda value: value or datetime.min.replace(tzinfo=timezone.utc))
+        self.handover_last_change = latest
         self.update_handover_toggle()
 
     def poll_handover(self):
@@ -6271,8 +6339,7 @@ class IntegrationApp:
             elif event[0] == "drive_drop_error":
                 self.messagebox.showerror("파일 드래그", event[1], parent=self.window)
             elif event[0] == "handover_loaded":
-                _, store, notes, error = event
-                self.finish_handover_load(store, notes, error)
+                self.finish_handover_load(*event[1:])
             elif event[0] == "handover_saved":
                 _, callback, result, error = event
                 self.handover_writing = False

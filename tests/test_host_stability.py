@@ -1,5 +1,7 @@
 """Local-only regressions for failed SMB reads and responsive USB refreshes."""
 import errno
+import json
+from datetime import datetime, timedelta, timezone
 import os
 from pathlib import Path
 import queue
@@ -170,6 +172,33 @@ class HostStabilityTests(unittest.TestCase):
     def test_missing_parent_is_a_connection_error(self):
         store = self.module.HandoverStore(self.root / 'absent-parent' / 'handover')
         with self.assertRaises(self.module.WorkError): store.load()
+
+    def test_last_change_follows_add_update_and_delete(self):
+        # 사용자 요청(2026-12-17): 인수인계 버튼 옆에 마지막으로 바뀐 때를 적는다. 삭제도 바뀐 것으로 센다.
+        store = self.module.HandoverStore(self.root / 'handover')
+        self.assertEqual(store.load(), []); self.assertIsNone(store.last_change)
+        first = store.add('A', 'a'); store.load(); added = store.last_change
+        self.assertEqual(added.isoformat(timespec='microseconds'), first['updated_at'])
+        changed = store.update(first, 'A', 'b'); store.load()
+        self.assertEqual(store.last_change.isoformat(timespec='microseconds'), changed['updated_at'])
+        store.delete(changed); self.assertEqual(store.load(), [])
+        self.assertGreaterEqual(store.last_change, datetime.fromisoformat(changed['updated_at']))
+
+    def test_last_change_uses_file_time_for_old_delete_marks(self):
+        store = self.module.HandoverStore(self.root / 'handover')
+        note = store.add('A', 'a'); path = store.path / (note['id'] + '.json')
+        path.write_text(json.dumps({'version': 1, 'id': note['id'], 'revision': 'x', 'deleted': True}), encoding='utf-8')
+        os.utime(path, (1700000000, 1700000000))
+        store.load()
+        self.assertEqual(store.last_change, datetime.fromtimestamp(1700000000, timezone.utc))
+
+    def test_handover_change_text_names_today_yesterday_or_date(self):
+        text = self.module.handover_change_text
+        now = datetime(2026, 12, 17, 8, 40, tzinfo=timezone(timedelta(hours=9)))
+        self.assertEqual(text(None, now), '')
+        self.assertEqual(text(datetime(2026, 12, 16, 23, 34, tzinfo=timezone.utc), now), '최근 수정 오늘 08:34')
+        self.assertEqual(text(datetime(2026, 12, 16, 9, 5, tzinfo=timezone(timedelta(hours=9))), now), '최근 수정 어제 09:05')
+        self.assertEqual(text(datetime(2026, 12, 3, 14, 0, tzinfo=timezone(timedelta(hours=9))), now), '최근 수정 12/3 14:00')
 
     def test_failed_handover_refresh_preserves_previously_displayed_notes(self):
         module = self.module
