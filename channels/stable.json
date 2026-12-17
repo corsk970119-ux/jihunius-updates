@@ -2,16 +2,16 @@
   "schema": 1,
   "apps": {
     "jihunius": {
-      "version": "2026.12.18.1",
-      "path": "releases/jihunius/2026.12.18.1/app.pyw",
-      "size": 1444247,
-      "sha256": "51b19fb257f57966e9cb794e0d7b3ba0fe275126b323814000daea7ab087de71",
+      "version": "2026.12.18.2",
+      "path": "releases/jihunius/2026.12.18.2/app.pyw",
+      "size": 1437795,
+      "sha256": "3585d16a41d4b35b409a17b24caba7ec43e04e21ad3c43b1c601480f453181d7",
       "min_python": [
         3,
         8
       ],
       "update_protocol": 1,
-      "notes": "2026.12.18.1\n- 업데이트 버튼 왼쪽에 ‘메리 크리스마스’ 로고를 넣었습니다.\n- ‘새 버전 있음’이나 ‘업데이트 확인 중’이 표시돼도 로고는 같은 자리에 있습니다.\n- 창을 좁히면 버튼을 가리지 않도록 로고만 작아지거나 숨겨집니다.\n"
+      "notes": "2026.12.18.2\n- 업데이트 버튼 옆 로고를 산타와 영문 ‘Merry Christmas’ 디자인으로 바꿨습니다.\n- 버튼 문구가 바뀌어도 로고 위치는 그대로입니다.\n"
     }
   }
 }
