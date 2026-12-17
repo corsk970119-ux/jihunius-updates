@@ -77,7 +77,15 @@ class LayoutCase(unittest.TestCase):
 
 @unittest.skipUnless(os.environ.get('DISPLAY') or os.name == 'nt', 'requires Tk display')
 class ChristmasHeaderTests(LayoutCase):
+    def close_app(self, app):
+        # Tk는 같은 프로세스에서 다음 창에도 마지막 화면 배율을 물려줍니다.
+        app.window.tk.call('tk', 'scaling', self.original_scale)
+        super().close_app(app)
+
     def test_update_states_keep_the_same_logo_slot(self):
+        probe = tk.Tk()
+        self.original_scale = probe.tk.call('tk', 'scaling')
+        probe.destroy()
         for scale in SCALES:
             app = self.launch(scale, '1600x1000')
             logo = app.christmas_logo
