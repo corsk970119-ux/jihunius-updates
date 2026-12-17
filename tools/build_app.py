@@ -63,11 +63,13 @@ def host_lines(root):
     if "'''" in stl:
         raise ValueError("stl_finder.py must not contain ''' (embedded as a raw triple-quoted string)")
     switch = {False: _b64(root, 'assets/alert_switch_off.png'), True: _b64(root, 'assets/alert_switch_on.png')}
+    logos = tuple(_b64(root, 'assets/christmas_{}.png'.format(w)) for w in (202, 150, 108))
     return {
         'CARD_MODIFIER_BYTES': 'CARD_MODIFIER_BYTES = ' + repr((root / 'src/host/card_modifier_10_30.py').read_bytes()) + '\n',
         'MACHINE_ALERT_SWITCH_PNGS': 'MACHINE_ALERT_SWITCH_PNGS = ' + repr(switch) + '\n',
         'MACHINE_ALERT_SOUND_WAV': 'MACHINE_ALERT_SOUND_WAV = ' + repr(_b64(root, 'assets/alert_sound.wav')) + '\n',
         'APP_ICON_PNGS': _icon_block(root),
+        'CHRISTMAS_LOGOS': 'CHRISTMAS_LOGOS = ' + repr(logos) + '\n',
         'STL_FINDER_SOURCE': "STL_FINDER_SOURCE = r'''" + stl + "'''\n",
         'WASH_MES_SOURCE': 'WASH_MES_SOURCE = ' + repr(_text(root, 'src/host/wash_mes.py')) + '\n',
         'WASH_POP_SOURCE': 'WASH_POP_SOURCE = ' + repr(_text(root, 'src/host/wash_pop.py')) + '\n',

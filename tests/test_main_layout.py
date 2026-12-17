@@ -76,6 +76,36 @@ class LayoutCase(unittest.TestCase):
 
 
 @unittest.skipUnless(os.environ.get('DISPLAY') or os.name == 'nt', 'requires Tk display')
+class ChristmasHeaderTests(LayoutCase):
+    def test_update_states_keep_the_same_logo_slot(self):
+        for scale in SCALES:
+            app = self.launch(scale, '1600x1000')
+            logo = app.christmas_logo
+            button = app.ttk.Button(app.header_actions)
+            button.pack(side='right', padx=(12, 0))
+            for width in (1600, 1120, app.minimum_width, 1600):
+                app.window.geometry('{}x1000'.format(width))
+                positions = set()
+                for caption in ('업데이트', '업데이트 확인 중', '새 버전 있음', '원본 교체 확인', '확인 실패', '자동 확인 꺼짐'):
+                    notice = caption in ('새 버전 있음', '원본 교체 확인')
+                    button.configure(text=caption, style='HandoverNotice.TButton' if notice else 'Popup.TButton')
+                    app.window.update()
+                    with self.subTest(scale=scale, width=width, caption=caption):
+                        if width == 1600 or (width == 1120 and scale == SCALES[0]):
+                            self.assertTrue(logo.winfo_ismapped())
+                            self.assertEqual(logo.winfo_width(), 202)
+                        if logo.winfo_ismapped():
+                            self.assertGreaterEqual(logo.winfo_rootx(), right(app.material_button) + 10)
+                            self.assertLessEqual(right(logo), button.winfo_rootx() - 12)
+                            self.assertGreaterEqual(right(logo.master) - right(logo), 158)
+                            positions.add((logo.winfo_x(), logo.winfo_width()))
+                        else:
+                            positions.add(None)
+                self.assertEqual(len(positions), 1, (scale, width, positions))
+            self.close_app(app)
+
+
+@unittest.skipUnless(os.environ.get('DISPLAY') or os.name == 'nt', 'requires Tk display')
 class MachineBoardLayoutTests(LayoutCase):
     def test_machines_stand_two_by_two_with_the_alert_switch_left_of_machine_nine(self):
         self.assertEqual(self.m.MACHINE_BOARD_ROWS, ((1, 2), (3, 4), (5, 6), (7, 8), (None, 9)))

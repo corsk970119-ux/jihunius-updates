@@ -7,6 +7,8 @@ exe 는 안에 든 .pyw 를 %LOCALAPPDATA%\\Jihunius\\app 에 풀고 탐색기�
 - exe 를 실제로 만드는 테스트는 mingw-w64 가 있을 때만, 만든 exe 를 돌려 보는 테스트는 wine 까지 있을 때만 돕니다
   (Ubuntu: apt-get install gcc-mingw-w64-x86-64 wine64). 없으면 건너뜁니다.
 """
+import hashlib
+import json
 import os
 import shutil
 import struct
@@ -16,6 +18,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
@@ -88,6 +91,37 @@ def with_version(data, version):
 
 
 class LauncherInputTests(unittest.TestCase):
+    def test_stable_checks_version_hash_source_and_each_copy_before_compiling(self):
+        version = '2026.12.18.1'
+        data = b"SUITE_APP_VERSION = '2026.12.18.1'\n"
+        path = 'releases/jihunius/{}/app.pyw'.format(version)
+        item = dict(version=version, path=path, size=len(data), sha256=hashlib.sha256(data).hexdigest())
+        with tempfile.TemporaryDirectory() as folder, patch('build_app.render', return_value=data) as render:
+            root = Path(folder)
+            channel = root / 'channels/stable.json'
+            channel.parent.mkdir()
+            channel.write_text(json.dumps({'apps': {'jihunius': item}}), encoding='utf-8')
+            copies = [root / name for name in (path, 'apps/jihunius/app.pyw', 'dist/지후니우스.pyw')]
+            for copy in copies:
+                copy.parent.mkdir(parents=True)
+                copy.write_bytes(data)
+            build_launcher.check_stable(root, data, version)
+            for copy in copies:
+                copy.write_bytes(b'old')
+                with self.assertRaises(build_launcher.BuildError):
+                    build_launcher.check_stable(root, data, version)
+                copy.write_bytes(data)
+            with self.assertRaises(build_launcher.BuildError):
+                build_launcher.check_stable(root, data, '2026.12.17.1')
+            render.return_value = b'new'
+            with self.assertRaises(build_launcher.BuildError):
+                build_launcher.check_stable(root, data, version)
+            render.return_value = data
+            item['sha256'] = '0' * 64
+            channel.write_text(json.dumps({'apps': {'jihunius': item}}), encoding='utf-8')
+            with self.assertRaises(build_launcher.BuildError):
+                build_launcher.check_stable(root, data, version)
+
     def test_icon_file_holds_every_size_of_the_app_icon(self):
         data = build_launcher.ICON.read_bytes()
         reserved, kind, count = struct.unpack_from('<HHH', data, 0)

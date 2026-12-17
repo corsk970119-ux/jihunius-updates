@@ -1,6 +1,7 @@
 """지후니우스.exe 만들기 — 아이콘 하나짜리 실행 파일(사용자 요청 2026-11-25).
 
     python tools/build_launcher.py                       apps/jihunius/app.pyw 를 넣어 build/지후니우스.exe 로
+    python tools/build_launcher.py --stable              소스·배포본·버전·해시를 대조한 뒤 정식 exe 만들기
     python tools/build_launcher.py --app releases/jihunius/2026.11.24.1/app.pyw --output 어딘가/지후니우스.exe
     python tools/build_launcher.py --review              검토용: build/지후니우스 검토용.exe 로 (아래 "검토용")
 
@@ -22,6 +23,7 @@
 import argparse
 import ast
 import hashlib
+import json
 import re
 import shutil
 import subprocess
@@ -121,7 +123,22 @@ def missing_tools():
     return [name for name in (COMPILER, RESOURCES) if shutil.which(name) is None]
 
 
-def build(app, output, source=SOURCE, icon=ICON, review=False):
+def check_stable(root, data, version):
+    """컴파일하기 전에 실제로 넣을 바이트를 배포 목록, 원본 소스, 각 배포 파일과 대조합니다."""
+    from build_app import render
+    item = json.loads((root / 'channels/stable.json').read_text(encoding='utf-8'))['apps']['jihunius']
+    path = 'releases/jihunius/{}/app.pyw'.format(version)
+    if (item['version'] != version or item['path'] != path or item['size'] != len(data)
+            or item['sha256'] != hashlib.sha256(data).hexdigest()):
+        raise BuildError('실행 파일에 넣을 프로그램과 channels/stable.json이 다릅니다.')
+    for name in (path, 'apps/jihunius/app.pyw', 'dist/지후니우스.pyw'):
+        if (root / name).read_bytes() != data:
+            raise BuildError('배포본과 다른 파일: ' + name)
+    if render(root) != data:
+        raise BuildError('소스에서 빌드한 내용이 배포본과 다릅니다.')
+
+
+def build(app, output, source=SOURCE, icon=ICON, review=False, stable=False):
     """app(.pyw) 을 넣은 exe 를 output 에 쓰고 (버전, 바이트)를 돌려줍니다. review=True 면 따로 풀리는 검토용."""
     missing = missing_tools()
     if missing:
@@ -129,6 +146,8 @@ def build(app, output, source=SOURCE, icon=ICON, review=False):
                          .format(', '.join(missing)))
     data = Path(app).read_bytes()
     version = payload_version(data)
+    if stable:
+        check_stable(ROOT, data, version)
     values = {'name': REVIEW_NAME if review else PROGRAM_NAME, 'dotted': version, 'commas': version.replace('.', ',')}
     # 셸을 거치지 않고 넘기므로 따옴표째로 C 의 넓은 글자열이 됩니다. 꼴은 review_tag 가 정합니다(숫자·점·-·16진수).
     defines = ['-DJIHUNIUS_REVIEW_TAG=L"{}"'.format(review_tag(data))] if review else []
@@ -163,11 +182,14 @@ def main(argv=None):
                         help='만들 exe (기본: build/지후니우스.exe, --review 면 build/지후니우스 검토용.exe)')
     parser.add_argument('--review', action='store_true',
                         help='검토용: PC 에 깔린 지후니우스를 건드리지 않고 따로 풀려 켜지는 exe')
+    parser.add_argument('--stable', action='store_true', help='정식 배포 파일을 대조한 뒤 exe 만들기')
     args = parser.parse_args(argv)
+    if args.stable and args.review:
+        parser.error('--stable과 --review는 같이 쓸 수 없습니다.')
     output = args.output or ROOT / 'build' / ((REVIEW_NAME if args.review else PROGRAM_NAME) + '.exe')
     try:
-        version, built = build(args.app, output, review=args.review)
-    except (BuildError, OSError) as error:
+        version, built = build(args.app, output, review=args.review, stable=args.stable)
+    except (BuildError, OSError, KeyError, ValueError) as error:
         print(error, file=sys.stderr)
         return 1
     print('wrote {} · {} bytes · 안에 든 버전 {} · sha256 {}'.format(

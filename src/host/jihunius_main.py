@@ -707,6 +707,7 @@ BODY_COLUMN_WIDTHS = (250, 250, 350)
 # 인수인계 칸을 펼치면 창이 이만큼 넓어집니다.
 HANDOVER_PANEL_WIDTH = 320
 APP_ICON_PNGS = ...  # build: tools/build_app.py
+CHRISTMAS_LOGOS = ...  # build: tools/build_app.py
 
 PI_VALUE_MAP_A12 = {
     "9.7": "-1.0", "9.8": "-1.0", "9.9": "-1.0", "10.0": "-1.0",
@@ -4135,6 +4136,7 @@ class IntegrationApp:
         self.stl_app = load_stl_finder().App(window, self.app_pages["stl"])
         self.wash_app = WashApp(self, self.app_pages["wash"], self.app_pages["mes"])
         self.apply_visual_theme()
+        self.install_christmas_logo(title_row)
         window.update_idletasks()
         body_minimum = max(drive_card.winfo_reqheight(), inputs.winfo_reqheight(), self.machine_board.winfo_reqheight())
         body.rowconfigure(0, minsize=body_minimum)
@@ -4880,6 +4882,39 @@ class IntegrationApp:
         except Exception:
             # 표시 장식이 실패해도 작업 기능에는 영향이 없어야 합니다.
             pass
+
+    def install_christmas_logo(self, row):
+        # 현재 업데이트 문구와 무관하게 가장 긴 상태까지 한 번만 재서 자리를 비워 둡니다.
+        probe = self.ttk.Button(row)
+        reserve = 158
+        for caption, style in (("업데이트 확인 중", "Popup.TButton"), ("자동 확인 꺼짐", "Popup.TButton"),
+                               ("새 버전 있음", "HandoverNotice.TButton"), ("원본 교체 확인", "HandoverNotice.TButton")):
+            probe.configure(text=caption, style=style)
+            reserve = max(reserve, probe.winfo_reqwidth() + 12)
+        probe.destroy()
+        self._christmas_reserve = reserve
+        self._christmas_images = tuple(self.tk.PhotoImage(master=row, data=data, format="png")
+                                       for data in CHRISTMAS_LOGOS)
+        self.christmas_logo = self.tk.Label(row, bg=self.style.lookup("TFrame", "background"),
+                                           borderwidth=0, highlightthickness=0, padx=0, pady=0, takefocus=False)
+        for widget in (row, self.material_button):
+            widget.bind("<Configure>", self.position_christmas_logo, add="+")
+        self.material_button.bind("<Map>", self.position_christmas_logo, add="+")
+        self.material_button.bind("<Unmap>", self.position_christmas_logo, add="+")
+        self.position_christmas_logo()
+
+    def position_christmas_logo(self, event=None):
+        # place는 창의 최소 폭과 버튼 배치를 바꾸지 않습니다. 빈칸이 작으면 장식만 줄이거나 숨깁니다.
+        logo, button = self.christmas_logo, self.material_button
+        left = button.winfo_x() + button.winfo_width() + 10
+        right = logo.master.winfo_width() - self._christmas_reserve
+        if button.winfo_ismapped():
+            for image in self._christmas_images:
+                if image.width() <= right - left:
+                    logo.configure(image=image)
+                    logo.place(x=right - image.width(), rely=0.5, anchor="w")
+                    return
+        logo.place_forget()
 
     def position_handover_button(self):
         if not self.handover_toggle.winfo_exists():
@@ -6609,7 +6644,7 @@ class IntegrationApp:
 
 
 
-SUITE_APP_VERSION = '2026.12.17.1'
+SUITE_APP_VERSION = '2026.12.18.1'
 SUITE_UPDATE_PROTOCOL = 1
 SuiteUpdater = ...  # build: tools/build_app.py
 def suite_update_marker():
