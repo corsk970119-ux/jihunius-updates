@@ -98,6 +98,81 @@ class Checks:
 
 class AlignmentTests(Checks, unittest.TestCase):
 
+    def december_screen(self, order=35):
+        # 1920 화면의 615px 표 6개. 왼쪽 위·아래는 마지막 영점 칸이 41px에서 걸렸다.
+        columns = list(layout.DEFAULT_DAILY)
+        columns.insert(-2, ('순서', order))
+        widths = [columns[:-1] + [('영점', 41 if i in (0, 3) else 51)] for i in range(6)]
+        return six(widths=widths, positions=((621, 621), (621, 621), 421))
+
+    def test_new_daily_order_shares_space_and_reaches_last_column(self):
+        mes = self.december_screen()
+        standard = layout.default_standard()['daily']
+        outcome = run(mes, widths=standard)
+        expected = dict(layout.DEFAULT_DAILY, 거래처명=107, Fixture=59, 세척=40, 순서=35)
+        self.assertEqual(dict(standard), dict(layout.DEFAULT_DAILY))
+        self.assertEqual(layout.brief(outcome.result, 1)[1], [])
+        for panel in mes.panels:
+            self.assertEqual(dict(panel.columns), expected)
+            self.assertTrue(all(width == right - left for _, _, _, width, left, right in mes.spread(panel)))
+        self.assertEqual(run(mes, widths=standard).result['columns_moved'], 0)
+        self.assertEqual(mes.bad, [])
+
+    def test_daily_restores_wash_and_order_from_narrow_review(self):
+        mes = self.december_screen()
+        previous = dict(거래처명=117, Fixture=64, 세척=30, 순서=30, 영점=51)
+        for panel in mes.panels:
+            for column in panel.columns:
+                if column[0] in previous:
+                    column[1] = previous[column[0]]
+        result = run(mes, widths=layout.default_standard()['daily']).result
+        self.assertEqual(layout.brief(result, 1)[1], [])
+        for panel in mes.panels:
+            widths = dict(panel.columns)
+            self.assertEqual([widths[name] for name in previous], [107, 59, 40, 35, 51])
+            self.assertEqual(sum(widths.values()), 607)
+        self.assertEqual(mes.bad, [])
+
+    def test_narrowest_daily_panel_sets_widths_even_if_last_header_was_hidden(self):
+        mes = self.december_screen(order=95)
+        mes.panels[-1].scrollbar = 17
+        mes.layout()
+        outcome = run(mes, widths=layout.default_standard()['daily'])
+        self.assertEqual(layout.brief(outcome.result, 1)[1], [])
+        self.assertEqual(mes.bad, [])
+        for panel in mes.panels:
+            widths = dict(panel.columns)
+            self.assertLess(widths['거래처명'], 107)
+            self.assertLess(widths['Fixture'], 59)
+            self.assertEqual((widths['세척'], widths['순서'], widths['영점']), (40, 35, 51))
+            self.assertEqual(widths, dict(mes.panels[0].columns))
+            self.assertTrue(all(width == right - left for _, _, _, width, left, right in mes.spread(panel)))
+
+    def test_legacy_daily_has_no_reserved_space_for_missing_order(self):
+        mes = six(widths=[layout.DEFAULT_DAILY] * 6)
+        result = run(mes, widths=layout.default_standard()['daily']).result
+        self.assertEqual(result['widths'], OrderedDict(layout.DEFAULT_DAILY))
+        self.assertEqual(result['columns_moved'], 0)
+
+    def test_one_pixel_differences_do_not_add_up_to_hide_last_edge(self):
+        mes = self.december_screen()
+        for panel in mes.panels:
+            for column in panel.columns:
+                column[1] += 1
+        outcome = run(mes, widths=layout.default_standard()['daily'])
+        self.assertEqual(layout.brief(outcome.result, 1)[1], [])
+        self.assertTrue(all(sum(values.values()) <= 615 for values in mes.widths()))
+        self.assertEqual(mes.bad, [])
+
+    def test_a_clipped_last_header_is_not_reported_as_success(self):
+        mes = self.december_screen()
+        for panel in mes.panels:
+            panel.fixed.update(('거래처명', 'Fixture', '세척', '순서'))
+        outcome = run(mes, widths=layout.default_standard()['daily'])
+        self.assertIn('영점', outcome.result['cut_off']['위쪽 가운데'])
+        self.assertTrue(layout.brief(outcome.result, 1)[0].startswith('MES 정렬 일부만 완료'))
+        self.assertEqual(mes.bad, [])
+
     def test_panels_become_the_same_size_for_every_split_arrangement(self):
         for nesting in ('right', 'left'):
             for fixed in (None, 'first', 'second'):

@@ -2,16 +2,16 @@
   "schema": 1,
   "apps": {
     "jihunius": {
-      "version": "2026.12.18.2",
-      "path": "releases/jihunius/2026.12.18.2/app.pyw",
-      "size": 1437795,
-      "sha256": "3585d16a41d4b35b409a17b24caba7ec43e04e21ad3c43b1c601480f453181d7",
+      "version": "2026.12.24.3",
+      "path": "releases/jihunius/2026.12.24.3/app.pyw",
+      "size": 1440909,
+      "sha256": "c14e141099aefdd926a4e7c0ffa719a476920ad854540daaa70a053d110ddd92",
       "min_python": [
         3,
         8
       ],
       "update_protocol": 1,
-      "notes": "2026.12.18.2\n- 업데이트 버튼 옆 로고를 산타와 영문 ‘Merry Christmas’ 디자인으로 바꿨습니다.\n- 버튼 문구가 바뀌어도 로고 위치는 그대로입니다.\n"
+      "notes": "2026.12.24.3\n- MES 생산일보에 추가된 ‘순서’ 칸을 반영했습니다. 세척은 40px, 순서는 35px로 맞춥니다.\n- 여섯 표 중 가장 좁은 표를 기준으로 거래처명과 Fixture의 너비를 조절해 마지막 영점 칸까지 보이게 합니다.\n"
     }
   }
 }

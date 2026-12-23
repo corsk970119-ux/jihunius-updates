@@ -532,6 +532,40 @@ def clipped(grid):
     return bool(grid.get('scrolled')) or any(column['x'] + column['w'] > right for column in grid['columns'])
 
 
+def fit_daily_widths(rows, widths, pointer):
+    """'순서'가 생긴 생산일보는 가장 좁은 판에 맞춰 거래처명과 Fixture만 비례해서 줄입니다."""
+    grids = [grid for row in rows for grid in row if not grid.get('scrolled')]
+    # 화면 밖에서 시작하는 칸은 columns에 없을 수 있으므로 전체 제목에서 찾습니다.
+    if not any(name == '순서' for grid in grids for name, *_ in grid['headers']):
+        return
+    widths['순서'] = 35
+    def available(grid):
+        # 그대로 두는 1px 차이가 여러 칸에 쌓여도 영점이 잘리지 않게 합니다.
+        excess = sum(col['w'] - widths[col['name']] for col in grid['columns']
+                     if col['name'] in widths and col['name'] not in ('거래처명', 'Fixture')
+                     and 0 < col['w'] - widths[col['name']] <= TOLERANCE)
+        # 기본 여백 8px 안에서 흡수하고 두 가변 칸의 오차와 테두리만큼은 남깁니다.
+        return daily_room(grid, widths, pointer) - max(8, excess + 2 * TOLERANCE + 2)
+
+    room = min(available(grid) for grid in grids)
+    customer, fixture = widths['거래처명'], widths['Fixture']
+    deficit = sum(widths.values()) - room
+    if deficit <= 0:
+        return
+    # 폭이 아주 좁아도 두 칸의 제목이 읽힐 공간은 남깁니다.
+    pair = max(60 + 48, customer + fixture - deficit)
+    widths['Fixture'] = max(48, round(pair * fixture / (customer + fixture)))
+    widths['거래처명'] = pair - widths['Fixture']
+
+
+def daily_room(grid, widths, pointer):
+    """세로 스크롤 막대와 기준 밖의 칸을 빼고 실제로 쓸 수 있는 폭."""
+    grid['reach'] = reach(pointer, grid)
+    start = max(grid['x'], grid['columns'][0]['x'])
+    extra = sum(c['w'] for c in grid['columns'] if c['name'] not in widths)
+    return grid['reach'] - start - extra
+
+
 def align_columns(grid, widths, pointer, emit, check):
     """표 하나의 칸 너비를 widths에 맞춥니다. 반환: (맞춘 칸 수, 경계를 잡지 못한 칸 이름들)
 
@@ -541,7 +575,7 @@ def align_columns(grid, widths, pointer, emit, check):
     """
     columns = grid['columns']
     applied = [0] * len(columns)
-    left, right = grid['x'], grid['x'] + grid['w']
+    left, right = grid['x'], grid.get('reach', grid['x'] + grid['w'])
 
     def width(index):
         return columns[index]['w'] + applied[index]
@@ -693,6 +727,7 @@ def align(target, pointer, capture, stop, emit, report, widths=None, collapse=Tr
                                '왼쪽 위 판의 칸을 모두 보이게 맞춘 뒤 [기준 저장]을 눌러 주세요.')
         widths = widths_of(rows[0][0])
     widths = OrderedDict((name, int(width)) for name, width in widths.items())
+    fit_daily = not result['used_reference'] and widths == OrderedDict(DEFAULT_DAILY)
     result['widths'] = widths
 
     emit('log', '칸 너비 맞추는 중…')
@@ -701,6 +736,9 @@ def align(target, pointer, capture, stop, emit, report, widths=None, collapse=Tr
     scrolled = []
     for _ in range(COLUMN_PASSES):
         check()
+        if fit_daily:
+            # 앞 칸을 줄인 뒤 새로 보이는 칸과 세로 스크롤 막대도 반영합니다.
+            fit_daily_widths(rows, widths, pointer)
         changed = 0
         missed = OrderedDict()
         scrolled = []
@@ -723,6 +761,17 @@ def align(target, pointer, capture, stop, emit, report, widths=None, collapse=Tr
     result['scrolled'] = scrolled
     result['remaining'] = remaining(rows, widths)
     narrow = min(grid['w'] for row in rows for grid in row)
+    if '순서' in widths:
+        # 마지막 칸이 통째로 가려지면 remaining에는 잡히지 않습니다.
+        for r, row in enumerate(rows):
+            for c, grid in enumerate(row):
+                if grid.get('scrolled'):
+                    continue
+                narrow = min(narrow, daily_room(grid, widths, pointer))
+                visible = {col['name'] for col in grid['columns'] if col['x'] + col['w'] <= grid['reach']}
+                hidden = [name for name, *_ in grid['headers'] if name in widths and name not in visible]
+                if hidden:
+                    result.setdefault('cut_off', {})[label(rows, r, c)] = hidden
     result['overflow'] = max(0, sum(widths.values()) - narrow)
     return result
 
@@ -745,6 +794,8 @@ def brief(result, elapsed):
     for place, columns in result['remaining'].items():
         if place not in result.get('scrolled', ()):
             lines.append('{}: {}'.format(place, ', '.join('{} {}→{}'.format(name, now, want) for name, now, want in columns)))
+    for place, names in result.get('cut_off', {}).items():
+        lines.append('{}: 화면에 다 보이지 않는 칸 — {}'.format(place, ', '.join(names)))
     if result.get('overflow'):
         lines.append('기준 칸 너비의 합이 판보다 {}픽셀 넓어 가로 스크롤이 생길 수 있습니다.'.format(result['overflow']))
     done = '{}판 {}개 · 경계 {}회 · 칸 {}개 조정 · {:.1f}초'.format(
