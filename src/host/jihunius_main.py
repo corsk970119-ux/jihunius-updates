@@ -6777,7 +6777,7 @@ class IntegrationApp:
 
 
 
-SUITE_APP_VERSION = '2026.12.24.6'
+SUITE_APP_VERSION = '2026.12.24.7'
 SUITE_UPDATE_PROTOCOL = 1
 SuiteUpdater = ...  # build: tools/build_app.py
 def suite_update_marker():

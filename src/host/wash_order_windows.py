@@ -389,6 +389,7 @@ class WindowsClicks:
             'GetWindowThreadProcessId':([wintypes.HWND,ctypes.POINTER(wintypes.DWORD)],wintypes.DWORD),
             'GetWindowRect':([wintypes.HWND,ctypes.POINTER(wintypes.RECT)],wintypes.BOOL),
             'GetCursorPos':([ctypes.POINTER(wintypes.POINT)],wintypes.BOOL),
+            'SetCursorPos':([ctypes.c_int,ctypes.c_int],wintypes.BOOL),
             'WindowFromPoint':([wintypes.POINT],wintypes.HWND),
             'GetWindowTextW':([wintypes.HWND,wintypes.LPWSTR,ctypes.c_int],ctypes.c_int),
             'GetClassNameW':([wintypes.HWND,wintypes.LPWSTR,ctypes.c_int],ctypes.c_int),
@@ -701,6 +702,15 @@ try {
         self.tmp.cleanup()
 
 
+def in_start_cell(actual, target, cell):
+    """이름 칸 내부에서만 Windows의 작은 좌표 차이를 허용한다."""
+    if not cell:
+        return actual == tuple(target)
+    x, y, w, h = cell
+    return (abs(actual[0]-target[0]) <= 3 and abs(actual[1]-target[1]) <= min(3, h//6)
+            and all(x+2 <= px < x+w-2 and y+2 <= py < y+h-2 for px, py in (actual, target)))
+
+
 class Pointer:
     def __init__(self, api, sleep=time.sleep, clock=time.monotonic):
         from ctypes import wintypes
@@ -712,6 +722,8 @@ class Pointer:
         self.wintypes = wintypes
         self.trace = ''          # 마지막 모양 확인 내용(오류 기록용)
         self.presses = 0
+        self.press_cell = None
+        self.press_bounds = None
         self.last_press = None
         self.stop = threading.Event()
         self.holding = False     # 지금 버튼을 누르고 있는지
@@ -735,8 +747,13 @@ class Pointer:
 
     def position(self):
         point = self.wintypes.POINT()
-        self.u.GetCursorPos(ctypes.byref(point))
+        if not self.u.GetCursorPos(ctypes.byref(point)):
+            raise RuntimeError('Windows에서 마우스 위치를 읽지 못했습니다.')
         return point.x, point.y
+
+    def grid_bounds(self):
+        r = self.api.rect(self.grid)
+        return r.left, r.top, r.right, r.bottom
 
     def window_at(self, point):
         return int(self.u.WindowFromPoint(self.wintypes.POINT(int(point[0]), int(point[1]))) or 0)
@@ -768,7 +785,7 @@ class Pointer:
         x, y = int(point[0]), int(point[1])
         if width <= 1 or height <= 1 or not (left <= x < left + width and top <= y < top + height):
             raise RuntimeError('MES 화면이 모니터 표시 범위 밖에 있습니다.')
-        # 픽셀 한가운데를 겨냥해 보내고, 그래도 1픽셀 어긋나면 3분의 1픽셀씩 고쳐 다시 보냅니다.
+        # 가상 화면의 픽셀 한가운데로 보낸다.
         unit_x, unit_y = 65536.0 / width, 65536.0 / height
         aim_x, aim_y = (x - left + 0.5) * unit_x, (y - top + 0.5) * unit_y
         if self.holding:
@@ -782,13 +799,19 @@ class Pointer:
                     if abs(now[0]-x)<=1 and abs(now[1]-y)<=1:return now
                     self.sleep(.004)
             return self.position()
-        for _ in range(7):
-            self._send(0x8000 | 0x4000 | 0x0001, max(0, min(65535, int(aim_x))), max(0, min(65535, int(aim_y))))
+        # 직전 위치를 돌려주는 PC에서 오차를 누적해 다음 행까지 넘어가지 않도록
+        # 같은 목표를 유지한다. 버튼을 누르기 전만 화면 좌표로 한 번 더 맞춘다.
+        self.check()
+        self._send(0x8000 | 0x4000 | 0x0001, int(aim_x), int(aim_y))
+        for attempt in range(10):
             now = self.position()
-            if now == (x, y):
-                break
-            aim_x += (x - now[0]) * unit_x * 0.34
-            aim_y += (y - now[1]) * unit_y * 0.34
+            if now == (x,y) or (attempt and in_start_cell(now, (x,y), self.press_cell)):
+                return now
+            if attempt == 5:
+                self.check()
+                if not u.SetCursorPos(x, y):
+                    raise RuntimeError('Windows에서 마우스를 업체 칸으로 옮기지 못했습니다.')
+            self.sleep(.004)
         return self.position()
 
     def hold(self, start):
@@ -800,12 +823,20 @@ class Pointer:
                 wait = self.double_click - (self.clock() - at)
                 if wait > 0:   # 같은 자리를 연달아 누르면 더블클릭(자동 맞춤)이 되므로 간격을 둡니다.
                     self.sleep(wait)
-        if self.position() != (start[0], start[1]):
+        self.check()
+        if not in_start_cell(self.position(), start, self.press_cell):
             self.move(start)
         self.check()
-        if self.position()!=tuple(start) or self.window_at(start)!=self.grid:
-            raise RuntimeError('이동할 업체 칸의 위치가 바뀌었습니다.')
-        self.last_press = ((start[0], start[1]), self.clock())
+        if self.press_bounds is not None:
+            self.api.verify(self.grid)
+            if self.grid_bounds() != self.press_bounds:
+                raise RuntimeError('누르기 직전에 MES 업체 표가 움직였습니다.')
+        actual = self.position()
+        if not in_start_cell(actual, start, self.press_cell):
+            raise RuntimeError('누르기 직전 업체 칸 위치가 다릅니다. 목표 {} · 실제 {}'.format(start,actual))
+        if self.window_at(start)!=self.grid or self.window_at(actual)!=self.grid:
+            raise RuntimeError('누르기 직전에 다른 창이 업체 칸을 가렸습니다.')
+        self.last_press = (actual, self.clock())
         self.presses += 1
         self.holding = True
         self._send(self.press_flag)

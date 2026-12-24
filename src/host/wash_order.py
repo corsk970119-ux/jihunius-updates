@@ -821,16 +821,35 @@ def synchronize(number,source_day,api,pointer,capture,source,stop,emit,diag=None
         # 같은 업체 칸의 서로 다른 지점을 써서 더블클릭 대기를 피한다.
         return (x+(w//4 if select and w>=76 else w//2),y+int(h*fraction))
 
-    def check_points(*points):
+    def check_points(cell,*points):
         guard()
         api.verify(pointer.grid)
-        if any(pointer.window_at(p)!=pointer.grid for p in points):
+        pointer.press_cell=cell
+        pointer.press_bounds=pointer.grid_bounds() if hasattr(pointer,'grid_bounds') else None
+        target=points[0]
+        # 마우스를 누르기 전만 재확인한다. 선택이나 드래그 자체는 반복하지 않는다.
+        for attempt,delay in enumerate((0,.016,.04,.08)):
+            if delay:pause(delay)
             guard()
-            raise RuntimeError('MES 업체 칸을 가리는 창이 있습니다.')
-        if pointer.move(points[0])!=points[0] or pointer.window_at(points[0])!=pointer.grid:
-            guard()
-            raise RuntimeError('드래그 시작 위치가 바뀌었습니다.')
+            api.verify(pointer.grid)
+            if pointer.press_bounds is not None and pointer.grid_bounds()!=pointer.press_bounds:
+                raise RuntimeError('업체 선택 중 MES 표 위치가 바뀌었습니다.')
+            actual=None
+            covered=any(pointer.window_at(p)!=pointer.grid for p in points)
+            if not covered:
+                actual=pointer.move(target)
+                guard()
+                if in_start_cell(actual,target,cell):
+                    covered=any(pointer.window_at(p)!=pointer.grid for p in (actual,)+points)
+                    if not covered:
+                        if attempt or actual!=target:
+                            diag.add('업체 칸 확인 · 목표 {} · 실제 {} · 재확인 {}회'.format(target,actual,attempt))
+                        return
+            reason='다른 창이 MES 업체 칸을 가렸습니다.' if covered else '마우스가 업체 칸에 도달하지 못했습니다.'
+            if attempt in (0,3):
+                diag.add('{} 목표 {} · 실제 {} · 재확인 {}회'.format(reason,target,actual,attempt))
         guard()
+        raise RuntimeError(reason)
 
     def show_move(start,end):
         pages=set()
@@ -874,7 +893,7 @@ def synchronize(number,source_day,api,pointer,capture,source,stop,emit,diag=None
         pos=aim(g,start,.5)
         if not selected(g,start):
             select_at=aim(g,start,.5,True)
-            check_points(select_at)
+            check_points(g.rows[start].rect,select_at)
             diag.set_phase('업체 선택')
             pointer.click(select_at)
             for delay in (.018,.05,.12,.2):
@@ -885,7 +904,7 @@ def synchronize(number,source_day,api,pointer,capture,source,stop,emit,diag=None
                 marked=[j+1 for j,r in enumerate(g.rows) if (r.row_mark|r.cell_mark|r.other_mark)&6]
                 raise RuntimeError('오른쪽 {}행만 선택할 수 없습니다. 현재 표시된 행 {}.'.format(start+1,marked))
         landing=aim(g,dest,.25 if dest<start else .75)
-        check_points(pos,landing)
+        check_points(g.rows[start].rect,pos,landing)
         after=list(expected)
         after.insert(dest,after.pop(start))
         after=tuple(after)
