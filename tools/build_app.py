@@ -5,6 +5,7 @@ but it is now generated. Edit these instead of app.pyw:
 
   src/host/jihunius_main.py   main window host (lines "NAME = ...  # build:" are filled here)
   src/host/stl_finder.py      STL 찾기 (embedded as STL_FINDER_SOURCE)
+  src/host/wash_order*.py   세척동기화 (WASH_ORDER_SOURCE)
   src/host/wash_mes.py        MES 세척완료 판독/조작 (WASH_MES_SOURCE)
   src/host/wash_pop.py        POP 세척완료 저장 (WASH_POP_SOURCE)
   src/host/mes_layout.py      MES 정렬: 판 크기·칸 너비 맞춤 (MES_LAYOUT_SOURCE)
@@ -71,6 +72,9 @@ def host_lines(root):
         'APP_ICON_PNGS': _icon_block(root),
         'CHRISTMAS_LOGOS': 'CHRISTMAS_LOGOS = ' + repr(logos) + '\n',
         'STL_FINDER_SOURCE': "STL_FINDER_SOURCE = r'''" + stl + "'''\n",
+        'POP_PLATE_SOURCE': 'POP_PLATE_SOURCE = ' + repr(_text(root, 'src/host/pop_plate.py')) + '\n',
+        'WASH_ORDER_SOURCE': 'WASH_ORDER_SOURCE = ' + repr(
+            _text(root, 'src/host/wash_order_windows.py') + '\n' + _text(root, 'src/host/wash_order.py')) + '\n',
         'WASH_MES_SOURCE': 'WASH_MES_SOURCE = ' + repr(_text(root, 'src/host/wash_mes.py')) + '\n',
         'WASH_POP_SOURCE': 'WASH_POP_SOURCE = ' + repr(_text(root, 'src/host/wash_pop.py')) + '\n',
         'MES_LAYOUT_SOURCE': 'MES_LAYOUT_SOURCE = ' + repr(_text(root, 'src/host/mes_layout.py')) + '\n',

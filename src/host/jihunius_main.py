@@ -8,7 +8,7 @@ Windows / Python 3.8 이상. 추가 패키지 설치 없이 실행합니다.
 연도 입력칸에 2026처럼 입력하면 ★ 2026 폴더를 선택합니다. 기본값은 2026입니다.
 7.1 또는 07.01, 10.12처럼 날짜 폴더를 지정합니다.
 날짜 폴더 칸에는 켤 때 오늘 날짜가 들어가고, 켜 둔 채로는 매일 오전 8시에 그날 날짜로 바뀝니다.
-세척완료의 POP 검사일 칸에도 켤 때 오늘 날짜가 들어가고, 켜 둔 채로는 밤 12시를 넘기면 그날 날짜로 바뀝니다.
+세척동기화는 MES 화면의 생산일로 판 순서를 맞춘 뒤, 입력한 검사일과 작업자로 POP의 해당 번호만 체크합니다.
 날짜의 월에 맞는 월 폴더를 자동 선택합니다. (예: ★ 2026/10월/10.13)
 월·일의 앞자리 0은 생략할 수 있으며, 같은 날짜의 폴더 표기도 인식합니다.
 지정한 날짜 폴더와 그 안의 하위폴더만 검색하며, 다른 날짜 폴더는 제외합니다.
@@ -2757,6 +2757,8 @@ def load_stl_finder():
 
 
 
+POP_PLATE_SOURCE = ...  # build: tools/build_app.py
+WASH_ORDER_SOURCE = ...  # build: tools/build_app.py
 WASH_MES_SOURCE = ...  # build: tools/build_app.py
 WASH_POP_SOURCE = ...  # build: tools/build_app.py
 MES_LAYOUT_SOURCE = ...  # build: tools/build_app.py
@@ -3220,43 +3222,92 @@ def wrap_labels_to_width(body, limit=900, padding=20):
 
 
 class WashApp:
+    """세척동기화와 MES 정렬은 동시에 입력하지 않도록 실행 상태와 중지 신호를 공유한다."""
     def __init__(self,host,parent,layout_parent=None):
         import tkinter as tk
         from tkinter import ttk
         self.host=host;self.root=host.window;self.busy=False;self.stop=threading.Event();self.events=queue.Queue()
-        self.started=time.monotonic()
-        self.result=None;self.started=0;self.mes_binding=None;self.mes_target=None
+        self.started=0;self.layout_running=False
         self.capture_stage=None;self.capture_status=None
+        # MES 정렬이 사용하는 창 목록과 공용 화면 판독기는 그대로 유지한다.
         self.mes=load_wash_module(WASH_MES_SOURCE,'jihuni_wash_mes')
         self.pop=load_wash_module(WASH_POP_SOURCE,'jihuni_wash_pop')
         self.layout=load_wash_module(MES_LAYOUT_SOURCE,'jihuni_mes_layout')
-        self.layout_running=False
-        style=ttk.Style(self.root)
-        style.configure('Wash.TCombobox',fieldbackground='#060b16',background='#0e1a35',foreground='#ffffff',padding=6)
-        style.map('Wash.TCombobox',fieldbackground=[('readonly','#060b16')],foreground=[('readonly','#ffffff')],selectbackground=[('readonly','#060b16')],selectforeground=[('readonly','#ffffff')])
-        body=ttk.Frame(parent,padding=18);body.pack(fill='both',expand=True)
-        ttk.Label(body,text='세척완료',style='Title.TLabel').pack(anchor='w')
-        ttk.Label(body,text='MES 1~10호기 전체 확인 → POP 조회·체크 → 저장',font=('맑은 고딕',12,'bold')).pack(anchor='w',pady=(8,6))
-        ttk.Label(body,text='체크 검증 후 저장 → 예 → 완료창 닫기까지 자동 진행합니다. 중지: F9',foreground='#93c5fd').pack(anchor='w')
-        ttk.Label(body,text='MES 생산일보·POP를 열고 POP 검사일과 작업자 이름을 확인하세요. 시작할 때 두 창을 최대화하고 필요한 창을 자동으로 앞으로 가져옵니다.',wraplength=900).pack(anchor='w',pady=(6,16))
-        fields=ttk.Frame(body);fields.pack(fill='x')
-        # 켜 둔 채로 밤 12시를 넘기면 그날 날짜로 바꿉니다(roll_pop_date). 켤 때 넣는 날짜는 그대로 오늘입니다.
+        self.order=load_wash_module(WASH_ORDER_SOURCE,'jihuni_wash_order')
+        self.order.configure_storage(SuiteStorage,SuiteUpdater.FileLock)
+        self.plate=load_wash_module(POP_PLATE_SOURCE,'jihuni_pop_plate')
+        # 상단 세척순서의 현재 표기(O 또는 완료)를 변경하지 않고 그대로 검증한다.
+        original_sequence=self.pop.pop_sequence
+        self.pop.pop_sequence=lambda value=None:original_sequence() if value is None else value
         self.pop_day=pop_date_day()
         self.pop_date=tk.StringVar(value=self.pop_day.isoformat())
-        self.worker=tk.StringVar();self.sequence=tk.StringVar(value='06')
-        self.entries=[]
-        for i,(label,var,width) in enumerate((('POP 검사일',self.pop_date,12),('작업자',self.worker,10),('세척순번',self.sequence,5))):
-            ttk.Label(fields,text=label).grid(row=0,column=i*2,padx=(0,8))
-            widget=ttk.Combobox(fields,textvariable=var,values=self.pop.SEQUENCE_VALUES,width=width,state='readonly',style='Wash.TCombobox') if i==2 else ttk.Entry(fields,textvariable=var,width=width)
-            widget.grid(row=0,column=i*2+1,padx=(0,16));self.entries.append(widget)
-        self.input=self.entries[0]
-        actions=ttk.Frame(body);actions.pack(fill='x',pady=18)
-        self.run_button=ttk.Button(actions,text='START',command=lambda:self.launch(True),style='Accent.TButton');self.run_button.pack(side='left',padx=10)
-        ttk.Button(actions,text='중지 (F9)',command=lambda:self.stop.set(),style='Secondary.TButton').pack(side='left')
-        self.status=tk.StringVar(value='대기 중 · 세척순번 기본값 06')
-        ttk.Label(body,textvariable=self.status,wraplength=900,foreground='#93c5fd').pack(anchor='w',pady=(0,10))
+        self.worker=tk.StringVar()
+        self.reader_pool=self.order.ReaderCache()
+        self.reader_access=threading.Lock()
+        self.preview_stop=threading.Event()
+        self.previewing=False
+        self.revision=0
+        self.last_preview=-10.0
+        self.report=''
+        self.inspecting=False
+        self.combined=False
+        self.mes_day=tk.StringVar(value='실행 시 확인')
+        self.sequence=tk.StringVar(value='06')
+        self.status=tk.StringVar(value='대기 중 · 세척순번을 선택한 뒤 START 또는 Enter를 누르세요.')
+        style=ttk.Style(self.root)
+        style.configure('Wash.TCombobox',fieldbackground='#050a14',background='#0e1a35',foreground='#fff',
+                        insertcolor='#ffffff',insertwidth=2,selectbackground='#2359bc',selectforeground='#ffffff',padding=6)
+        body=ttk.Frame(parent,padding=18);body.pack(fill='both',expand=True)
+        ttk.Label(body,text='세척동기화',style='Title.TLabel').pack(anchor='w')
+        ttk.Label(body,text='MES 업체 순서 동기화  →  POP 체크까지  ·  테스트',font=('맑은 고딕',12,'bold')).pack(anchor='w',pady=(7,5))
+        ttk.Label(body,text='MES는 드래그 즉시 저장됩니다. POP에서는 체크까지만 하고 세척순서 입력과 저장은 하지 않습니다.',
+                  foreground='#93c5fd',wraplength=900).pack(anchor='w')
+        ttk.Label(body,text='세척순번을 드래그하거나 입력하세요. MES 업체를 맞춘 뒤 아래 검사일과 작업자로 POP를 조회하고 선택 오른쪽 번호가 같은 행만 체크합니다.',
+                  wraplength=900).pack(anchor='w',pady=(3,16))
+        fields=ttk.Frame(body);fields.pack(fill='x')
+        ttk.Label(fields,text='MES 생산일').pack(side='left',padx=(0,8))
+        self.date_field=ttk.Entry(fields,textvariable=self.mes_day,width=12,justify='center',state='readonly',takefocus=False)
+        self.date_field.pack(side='left',fill='y')
+        style.map('WashDate.TEntry',fieldbackground=[('readonly','#050a14')],foreground=[('readonly','#eaf0fc')])
+        self.date_field.configure(style='WashDate.TEntry')
+        self.refresh_button=ttk.Button(fields,text='다시 읽기',command=self.refresh_day,style='Secondary.TButton',width=8)
+        self.refresh_button.pack(side='left',padx=(6,20))
+        ttk.Label(fields,text='세척순번').pack(side='left',padx=(0,8))
+        self.input=ttk.Combobox(fields,textvariable=self.sequence,values=self.order.SEQUENCES,width=5,height=12,
+                                justify='center',font=('맑은 고딕',11,'bold'),style='Wash.TCombobox',exportselection=False)
+        self.input.pack(side='left',fill='y')
+        self.gesture=self.order.SequenceDrag(self.input,self.sequence)
+        self.input.bind('<Return>',self.enter_sequence)
+        self.input.bind('<KP_Enter>',self.enter_sequence)
+        ttk.Label(fields,text='O는 완료판',foreground='#9fb2d6').pack(side='left',padx=(10,0))
+        conditions=ttk.Frame(body);conditions.pack(fill='x',pady=(10,0))
+        ttk.Label(conditions,text='POP 검사일').pack(side='left',padx=(0,8))
+        self.date_input=ttk.Entry(conditions,textvariable=self.pop_date,width=12,justify='center')
+        self.date_input.pack(side='left',padx=(0,20))
+        ttk.Label(conditions,text='작업자').pack(side='left',padx=(0,8))
+        self.worker_input=ttk.Entry(conditions,textvariable=self.worker,width=11)
+        self.worker_input.pack(side='left')
+        actions=ttk.Frame(body);actions.pack(fill='x',pady=(16,13))
+        self.run_button=ttk.Button(actions,text='START',command=self.launch,style='Accent.TButton',width=12)
+        self.run_button.pack(side='left',padx=(0,10))
+        self.stop_button=ttk.Button(actions,text='중지 (F9)',command=self.request_stop,style='Secondary.TButton',state='disabled')
+        self.stop_button.pack(side='left')
+        self.mes_button=ttk.Button(actions,text='MES만 동기화',command=lambda:self.launch(mes_only=True),style='Secondary.TButton')
+        self.mes_button.pack(side='left',padx=(10,0))
+        self.inspect_button=ttk.Button(actions,text='순서 확인',command=lambda:self.launch(True),style='Secondary.TButton')
+        self.inspect_button.pack(side='left',padx=(6,0))
+        self.copy_button=ttk.Button(actions,text='점검 결과 복사',command=self.copy_report,style='Secondary.TButton',state='disabled')
+        self.copy_button.pack(side='left',padx=(6,0))
+        self.status_label=ttk.Label(body,textvariable=self.status,wraplength=900,foreground='#93c5fd')
+        self.status_label.pack(anchor='w',pady=(0,8))
+        ttk.Label(body,text='MES만 동기화와 순서 확인은 POP를 건드리지 않습니다. 실행 중에는 마우스를 움직이지 마세요.',
+                  wraplength=900,foreground='#9fb2d6').pack(anchor='w')
         wrap_labels_to_width(body)
         self.build_layout_page(layout_parent if layout_parent is not None else parent)
+        # 본체가 켜질 때는 외부 창에 접근하지 않는다. 이 탭이 보이거나 돌아올 때만 미리 읽는다.
+        body.bind('<Map>',lambda e:self.refresh_day(),add='+')
+        self.root.bind('<Activate>',self.on_activate,add='+')
+        self.root.bind('<Destroy>',self.close_reader,add='+')
         self.root.after(80,self.poll)
         self.root.after(POP_DATE_POLL_MS,self.poll_pop_date)
 
@@ -3283,8 +3334,59 @@ class WashApp:
         try:self.roll_pop_date()
         finally:self.root.after(POP_DATE_POLL_MS,self.poll_pop_date)
 
+    def on_activate(self,event):
+        if (event.widget is self.root and getattr(self.host,'active_tab',None)=='wash'
+                and time.monotonic()-self.last_preview>.8):
+            self.refresh_day()
+
+    def refresh_day(self):
+        if self.busy or self.previewing or os.name!='nt' or self.reader_pool.closed:return
+        self.previewing=True
+        self.last_preview=time.monotonic()
+        self.mes_day.set('확인 중…')
+        self.refresh_button.configure(state='disabled')
+        self.preview_stop.clear()
+        threading.Thread(target=self.read_preview,args=(self.revision,),daemon=True).start()
+
+    def read_preview(self,revision):
+        day=None
+        try:
+            with self.reader_access:
+                if not self.preview_stop.is_set():
+                    day=self.order.preview_mes_day(self.reader_pool,self.preview_stop)
+        except Exception:
+            # MES가 아직 열리지 않았거나 다른 탭인 경우 실행하면서 전환 후 다시 읽는다.
+            pass
+        finally:
+            self.events.put(('order_preview',(revision,day)))
+
+    def close_reader(self,event):
+        if event.widget is not self.root:return
+        self.stop.set()
+        self.preview_stop.set()
+        self.reader_pool.close()
+
+    def enter_sequence(self,event):
+        self.launch()
+        return 'break'
+
+    def request_stop(self):
+        if self.busy:
+            self.stop.set()
+            self.preview_stop.set()
+
+    def copy_report(self):
+        if not self.report:return
+        try:
+            self.root.clipboard_clear()
+            self.root.clipboard_append(self.report)
+        except self.host.tk.TclError:
+            self.copy_button.configure(text='다시 복사')
+        else:self.copy_button.configure(text='복사 완료')
+
+
     def build_layout_page(self,parent):
-        """'MES 정렬' 탭: 버튼 한 번으로 MES 화면을 평소 쓰는 모양으로 정리. 세척완료와 같은 창·같은 중지 키(F9)를 씁니다.
+        """'MES 정렬' 탭: 버튼 한 번으로 MES 화면을 평소 쓰는 모양으로 정리. 세척동기화와 같은 창·같은 중지 키(F9)를 씁니다.
 
         [기준 저장]·[화면 구조 복사] 버튼은 뺐습니다(사용자 요청 2026-11-16: "없어도 될 것 같음"). 기준은 프로그램에 든 값 하나입니다.
         """
@@ -3307,131 +3409,177 @@ class WashApp:
             self.events.put((kind,value))
 
     def controls(self):
-        for button in (self.run_button,self.layout_button):button.configure(state='disabled' if self.busy else 'normal')
-        for i,entry in enumerate(self.entries):entry.configure(state='disabled' if self.busy else ('readonly' if i==2 else 'normal'))
+        state='disabled' if self.busy else 'normal'
+        for widget in (self.run_button,self.layout_button,self.input,self.inspect_button,self.mes_button,
+                       self.date_input,self.worker_input):
+            widget.configure(state=state)
+        self.refresh_button.configure(state='disabled' if self.previewing else state)
+        self.copy_button.configure(state=state if self.report else 'disabled')
+        self.stop_button.configure(state='normal' if self.busy else 'disabled')
 
-    def launch(self,run):
-        if defer_ime_commit(self.root, lambda: self.launch(run)):return
-        if self.busy:return
-        if os.name!='nt':return self.host.messagebox.showinfo('Windows 전용','MES·POP가 실행 중인 Windows PC에서 사용해 주세요.',parent=self.root)
+    def launch(self,inspect_only=False,mes_only=False):
+        if self.busy or self.gesture.origin is not None:return
+        if defer_ime_commit(self.root,lambda:self.launch(inspect_only,mes_only)):return
+        if os.name!='nt':
+            return self.host.messagebox.showinfo('Windows 전용','ROOT MES를 실행한 Windows PC에서 사용해 주세요.',parent=self.root)
+        if self.host.busy:
+            return self.host.messagebox.showinfo('작업 중','현재 파일 작업이 끝난 뒤 실행해 주세요.',parent=self.root)
         try:
-            expected={'date':self.pop.iso_date(self.pop_date.get()),'worker':self.worker.get().strip(),'sequence':self.sequence.get()}
-            if expected['sequence'] not in self.pop.SEQUENCE_VALUES:raise ValueError('세척순번은 01~30 또는 대문자 O를 선택해 주세요.')
-            selected_numbers=list(range(1,11))
-            if run is True and not expected['worker']:raise ValueError('작업자 이름을 입력해 주세요.')
-        except Exception as e:return self.host.messagebox.showerror('조건 확인',str(e),parent=self.root)
-        if self.host.busy:return self.host.messagebox.showinfo('작업 중','현재 파일 작업이 끝난 뒤 실행해 주세요.',parent=self.root)
-        self.busy=True;self.stop=threading.Event();self.result=None;self.controls();self.started=time.monotonic()
+            number=self.order.plate_id(self.sequence.get())
+        except RuntimeError:
+            self.status.set('세척순번은 01~30 또는 영문 O를 입력해 주세요.')
+            self.input.focus_set()
+            self.input.selection_range(0,'end')
+            return
+        self.sequence.set(self.order.SEQUENCES[self.order.sequence_index(number)])
+        expected=None
+        if not (inspect_only or mes_only):
+            worker=self.worker.get().strip()
+            if not worker:
+                self.status.set('POP에 적용할 작업자를 입력해 주세요.')
+                self.worker_input.focus_set()
+                return
+            try:inspection=self.pop.iso_date(self.pop_date.get())
+            except (ValueError,OverflowError):
+                self.status.set('POP 검사일을 YYYY-MM-DD 형식으로 확인해 주세요.')
+                self.date_input.focus_set()
+                return
+            expected={'date':inspection,'worker':worker,'sequence':self.sequence.get()}
+        self.combined=expected is not None
+        self.busy=True;self.inspecting=inspect_only;self.stop=threading.Event()
+        self.revision+=1
+        self.started=time.monotonic()
+        self.controls()
         self.host.suspend_machine_alerts()
-        self.capture_stage=None;self.capture_status=None
-        self.status.set('창과 조건 확인 중…')
-        threading.Thread(target=self.work,args=(run,expected,selected_numbers),daemon=True).start()
+        self.mes_day.set('확인 중…')
+        self.status_label.configure(foreground='#93c5fd')
+        self.status.set('MES 세척일보에서 생산일과 판을 확인하고 있습니다.  ·  중지 F9')
+        self.copy_button.configure(text='점검 결과 복사')
+        target=None
+        try:
+            windows=self.order.visible_windows()
+            if len(windows)==1:
+                target=windows[0]
+                self.order.WindowsClicks(target).request_front()
+        except (OSError,RuntimeError):
+            pass  # 작업 스레드에서 창을 다시 확인하고 정확한 중단 사유를 표시한다.
+        threading.Thread(target=self.work,args=(number,target,inspect_only,expected),daemon=True).start()
 
     def confirm_other_pc_run(self,other):
         try:at=time.strftime('%H:%M',time.localtime(float(other.get('at',0))))
         except (TypeError,ValueError,OverflowError,OSError):at='조금 전'
-        message=('다른 PC({})에서 {}부터 세척완료를 실행 중입니다.\n'
-                 '같이 실행하면 같은 항목이 두 번 처리될 수 있습니다.\n\n그래도 진행할까요?').format(other.get('pc','알 수 없음'),at)
-        return self.host.messagebox.askyesno('세척완료 동시 실행 확인',message,parent=self.root)
+        message=('다른 PC({})에서 {}부터 세척 작업을 실행 중입니다.\n'
+                 '같은 판을 동시에 변경하면 순서가 달라질 수 있습니다.\n\n그래도 진행할까요?').format(other.get('pc','알 수 없음'),at)
+        return self.host.messagebox.askyesno('세척동기화 동시 실행 확인',message,parent=self.root)
 
-    def work(self,run,expected,selected_numbers):
-        reader=None;finished_result=None;failure=None;marker=None
+    def check_pop(self,expected,diag):
+        """MES 동기화가 성공한 뒤 POP에서 같은 번호만 체크하고 전체 선택을 재검증한다."""
+        pop=self.pop
+        pop.SEQUENCE=expected['sequence']
+        reader=None
+        def emit(kind,value):
+            if kind=='log':self.events.put(('order_progress',(diag.day,str(value))))
+        def capture(window,label,stop):
+            if stop.is_set():raise RuntimeError('F9 중지')
+            return reader.capture(window,label,stop)
         try:
-            if run is True:
-                # 여러 PC 동시 실행 확인(공유폴더). 닿지 않으면 확인 없이 그대로 진행합니다.
+            diag.set_phase('POP 창 확인')
+            if self.stop.is_set():raise RuntimeError('F9 중지')
+            matches=[w for w in pop.visible_windows() if w['title']=='현장관리']
+            if len(matches)!=1:raise RuntimeError('현장관리 창을 하나만 열어 주세요.')
+            target=matches[0]
+            api=pop.WindowsClicks(target)
+            reader=WashReader(pop)
+            # MES에서 POP로 바뀔 때도 처음 확인한 창만 복원하고 입력 가능 상태를 확인한다.
+            front=self.order.WindowsClicks(target)
+            front.stop=self.stop
+            front.activate()
+            wash_prepare_window(api,self.stop)
+            initial=capture(dict(target,mode='mes_rows'),'POP 검사 화면 확인',self.stop)
+            try:pop.pop_grid(initial)
+            except RuntimeError:
+                initial=pop.ensure_inspection_screen(target,api,capture,self.stop,emit,initial_report=initial)
+            self.plate.query_node(pop,initial)
+            if pop.read_conditions(initial)['project_filter']:
+                raise RuntimeError('POP 프로젝트No 검색칸을 비워 주세요.')
+            diag.set_phase('POP 검사일과 작업자')
+            worker=pop.ensure_worker(target,expected['worker'],capture,self.stop,emit)
+            report=pop.ensure_inspection_date(target,expected['date'],api,capture,self.stop,emit,
+                                              initial_report=worker['report'])
+            pop.validate_conditions(report,expected,check_sequence=False)
+            diag.set_phase('POP 조회·체크 확인')
+            result=self.plate.check_plate(pop,target,expected['sequence'],api,capture,self.stop,emit,report)
+            count=result['target_count']
+            diag.add('POP {}행 · {}건 체크 확인 · 저장 안 함'.format(len(result['coverage']['keys']),count))
+            return count
+        except Exception as error:
+            diag.add('POP 중지 · 저장 안 함')
+            raise RuntimeError('{}\nPOP 저장 안 함 · 체크된 행은 남을 수 있습니다.'.format(str(error) or 'POP 작업 중지')) from error
+        finally:
+            if reader is not None:
+                try:reader.close()
+                except Exception:pass
+
+
+    def work(self,number,target,inspect_only,expected):
+        marker=None
+        diag=self.order.RunReport()
+        failed=duplicate=mes_done=False
+        def progress(text):
+            self.events.put(('order_progress',(diag.day,text)))
+        try:
+            if not inspect_only:
                 marker=WashRunMarker(Path(SuiteStorage.folder('wash_run')))
                 other=run_bounded(marker.other)
                 if other and not self.host.request_ui(self.confirm_other_pc_run,other):
-                    marker=None
                     raise RuntimeError('다른 PC에서 실행 중이라 시작하지 않았습니다.')
+                if self.stop.is_set():raise RuntimeError('F9 중지')
                 run_bounded(marker.write)
-            windows=self.pop.visible_windows()
-            def target(title):
-                matches=[w for w in windows if w['title']==title]
-                if len(matches)!=1:raise RuntimeError(title+' 창을 하나만 실행해 주세요.')
-                return matches[0]
-            mes_target=target('ROOT MES');pop_target=target('현장관리')
-            ma=self.mes.WindowsClicks(mes_target);pa=self.pop.WindowsClicks(pop_target)
-            self.pop.SEQUENCE=expected['sequence']
-            # Start compilation while the two windows finish maximizing.
-            reader=WashReader(self.pop)
-            for api in (pa,ma):
-                self.emit('log',api.target['title']+' 최대화 상태 확인 중…')
-                state=wash_prepare_window(api,self.stop)
-                self.emit('log',state['title']+' 최대화 확인 완료')
-            def capture(t,label,stop):
-                started=time.monotonic()
-                self.emit('reading',(label,started))
-                try:
-                    report=reader.capture(t,label,stop)
-                    return report
-                except Exception as error:
-                    elapsed=time.monotonic()-started
-                    raise RuntimeError(f'{label} · {elapsed:.1f}초 경과 · {error}') from error
-                finally:
-                    self.emit('reading_done',None)
-            ma.activate()
-            mr=capture({**mes_target,'mode':'mes_rows'},'MES 구조',self.stop)
-            mr=wash_ensure_mes_production(self.mes,ma,mr,capture,self.stop,self.emit)
-            group=wash_production_group(self.mes,mr)
-            wash_verify_front_group(ma,group)
-            pa.activate()
-            pr=capture({**pop_target,'mode':'mes_rows'},'POP 조건',self.stop)
-            pr=self.pop.ensure_inspection_screen(pop_target,pa,capture,self.stop,self.emit,initial_report=pr)
-            actual=self.pop.read_conditions(pr)
-            self.pop.validate_conditions(pr,{**expected,'date':actual['date'],'worker':actual['worker']},check_sequence=False)
-            mb=wash_mes_query(self.mes,mr,ma)
-            pb=wash_query_binding(self.pop,pr,pa,True)
-            self.emit('log','조회 버튼 자동 확인 완료. 시작합니다. 실행 중에는 마우스·키보드 조작을 멈춰 주세요.')
-            ma.activate()
-            wash_verify_front_group(ma,group)
-            if self.stop.is_set():raise RuntimeError('사용자 중지')
-            original_number=ma.selected_number(group)
-            self.emit('log',f'MES 시작 전 선택 번호 {original_number}번 기억')
-            steps=[]
-            def mes_emit(kind,value):
-                if kind=='step':
-                    steps.append(value);self.emit('log',f"{value['number']}호기 · {value['scroll_coverage']['seen_rows']}행 전체 확인")
-                if kind!='capture':self.emit(kind,value)
-            try:
-                self.mes.cycle_steps(mes_target,group,mb,ma,capture,self.stop,mes_emit,numbers=selected_numbers)
-            except Exception:
-                # A stop request must stop all input, including restoration clicks.
-                if not self.stop.is_set() and not ma.u.GetAsyncKeyState(0x78)&0x8000:
-                    try:
-                        ma.restore_number(group,original_number,self.stop)
-                        self.emit('log',f'MES 원래 선택 번호 {original_number}번 복귀 완료')
-                    except Exception as restore_error:self.emit('log','MES 원래 번호 복귀 보류: '+str(restore_error))
-                raise
-            ma.restore_number(group,original_number,self.stop)
-            self.emit('log',f'MES 원래 선택 번호 {original_number}번 복귀 완료')
-            source=wash_source(self.pop,steps,group,expected['sequence'],selected_numbers=selected_numbers)
-            self.emit('log',f"세척{expected['sequence']} 대상 {len(source['candidates'])}개 수집 완료")
-            # ensure_worker activates POP and waits before reading its conditions.
-            # Always query POP, even when MES has no candidates.
-            def pop_emit(kind,value):
-                if kind!='capture':self.emit(kind,value)
-            worker_result=self.pop.ensure_worker(pop_target,expected['worker'],capture,self.stop,pop_emit)
-            date_report=self.pop.ensure_inspection_date(pop_target,expected['date'],pa,capture,self.stop,pop_emit,initial_report=worker_result['report'])
-            result=self.pop.pop_steps(pop_target,pb,expected,source,pa,capture,self.stop,pop_emit,initial_report=date_report)
-            matching=result['matching']
-            self.emit('log',f"매칭 대상 체크 {len(result.get('verified_checks',[]))}개 · 이미 선택 {len(matching['already_selected'])}개 · 저장 단계 진행")
-            finished_result=result
-            self.pop.save_checked_pop(pop_target,expected,result,pa,capture,self.stop,pop_emit)
-        except Exception as e:
-            failure=str(e);self.emit('error',failure)
+            # 미리 읽은 날짜는 표시용이다. 본 작업에서 새로 읽은 MES 생산일로 원본도 찾는다.
+            with self.reader_access:
+                if self.stop.is_set():raise RuntimeError('F9 중지')
+                result=self.order.run_order(number,None,self.stop,progress,self.reader_pool,target,diag,inspect_only)
+            if expected is not None:
+                mes_done=True
+                progress('MES 업체 순서 확인 완료 · POP 현장관리로 전환 중')
+                checked=self.check_pop(expected,diag)
+                result+='\nPOP {} · {}건 체크 확인 · 저장 안 함'.format(expected['date'],checked)
+            report=diag.finish()
+        except Exception as exc:
+            failed=True
+            duplicate=isinstance(exc,self.order.SplitCompanyError)
+            result=str(exc) or type(exc).__name__
+            if mes_done:result='MES {} 동기화 완료 · POP 작업 중지\n{}'.format(self.order.plate_title(number),result)
+            elif expected is not None:result+='\nPOP 작업은 시작하지 않았습니다.'
+            report=diag.finish(exc)
         finally:
-            if reader:
-                try:reader.close()
-                except Exception as e:self.emit('log','판독기 종료: '+str(e))
             if marker is not None:run_bounded(marker.release)
-            self.emit('done',{'elapsed':time.monotonic()-self.started,'result':finished_result,'error':failure})
+        self.events.put(('order_done',(diag.day,report,result,failed,duplicate)))
+
+    def finish_order(self,value):
+        day,self.report,message,failed,duplicate=value
+        self.busy=False
+        self.last_preview=time.monotonic()
+        self.mes_day.set(day or '실행 시 확인')
+        self.controls()
+        title='작업 중지' if failed else ('순서 확인 · 읽기 전용' if self.inspecting else '동기화 완료')
+        self.status_label.configure(foreground='#ffd166' if failed else '#93c5fd')
+        self.status.set('{}  ·  {:.1f}초\n{}'.format(title,time.monotonic()-self.started,message))
+        if not failed and self.combined:return  # 체크된 현장관리 화면을 가리지 않는다.
+        if self.root.state() in ('normal','zoomed'):
+            self.root.lift()
+            if getattr(self.host,'active_tab',None)=='wash':
+                self.input.focus_set()
+                self.input.selection_range(0,'end')
+        if duplicate:self.host.messagebox.showwarning('업체 중복 · 동기화 중지',message,parent=self.root)
+
 
     def launch_layout(self):
         """[MES 정렬] 버튼."""
         if self.busy:return
         if os.name!='nt':return self.host.messagebox.showinfo('Windows 전용','MES가 실행 중인 Windows PC에서 사용해 주세요.',parent=self.root)
         if self.host.busy:return self.host.messagebox.showinfo('작업 중','현재 파일 작업이 끝난 뒤 실행해 주세요.',parent=self.root)
+        self.preview_stop.set()
         self.busy=True;self.layout_running=True;self.stop=threading.Event();self.controls();self.started=time.monotonic()
         self.host.suspend_machine_alerts()
         self.capture_stage=None;self.capture_status=None
@@ -3439,7 +3587,7 @@ class WashApp:
         threading.Thread(target=self.layout_work,daemon=True).start()
 
     def layout_work(self):
-        """MES 정렬. 화면 판독·창 준비는 세척완료와 같은 함수를 씁니다."""
+        """MES 정렬. 화면 판독·창 준비는 이전 판독기를 그대로 씁니다."""
         reader=None;pointer=None;outcome={'title':'','lines':[],'error':None,'stopped':False}
         def emit(kind,value):
             # 정렬 쪽이 'note'·'record'로 보내는 진행 기록은 받는 곳이 없습니다(오류 기록 기능을 없앰, 2026-11-24).
@@ -3479,7 +3627,7 @@ class WashApp:
 
     @staticmethod
     def layout_completion(title,lines):
-        """MES 정렬이 끝났을 때 띄울 창의 (제목, 내용). 다 맞췄을 때도 세척완료처럼 끝났음을 알립니다."""
+        """MES 정렬이 끝났을 때 띄울 창의 (제목, 내용). 다 맞췄을 때도 끝났음을 알립니다."""
         parts=title.split(' · ')
         if lines:return parts[0],'\n'.join([title,'']+lines)
         body=parts[1:]
@@ -3514,8 +3662,16 @@ class WashApp:
             for _ in range(200):
                 if time.monotonic()>=deadline:break
                 kind,value=self.events.get_nowait()
-                if kind=='binding':self.mes_target,self.mes_binding=value
-                elif kind=='result':self.result=value
+                if kind=='order_preview':
+                    revision,day=value
+                    self.previewing=False
+                    if not self.busy and revision==self.revision:self.mes_day.set(day or '실행 시 확인')
+                    self.refresh_button.configure(state='disabled' if self.busy else 'normal')
+                elif kind=='order_progress':
+                    day,text=value
+                    if day:self.mes_day.set(day)
+                    self.status.set(text)
+                elif kind=='order_done':self.finish_order(value)
                 elif kind=='reading':self.capture_stage=value;self.capture_status=None
                 elif kind=='reading_done':self.capture_stage=None;self.capture_status=None
                 elif kind in ('log','error'):
@@ -3530,12 +3686,6 @@ class WashApp:
                     else:
                         self.layout_status.set(value['title'])
                         completion=self.layout_completion(value['title'],value['lines'])
-                elif kind=='done':
-                    self.busy=False;self.controls();self.capture_stage=None
-                    title,brief=wash_completion_brief(value['result'] or self.result,value['elapsed'],value['error'])
-                    self.status.set(title+f" · {value['elapsed']:.1f}초")
-                    self.result=None
-                    completion=(title,brief)
         except queue.Empty:pass
         finally:
             self.root.after(80,self.poll)
@@ -3957,7 +4107,7 @@ class IntegrationApp:
         self.active_tab = "cnc"
         self.tab_focus = {}
         self.tab_buttons = {}
-        for key, label in (("cnc", "지후니우스"), ("stl", "STL찾기"), ("wash", "세척완료"), ("mes", "MES 정렬")):
+        for key, label in (("cnc", "지후니우스"), ("stl", "STL찾기"), ("wash", "세척동기화"), ("mes", "MES 정렬")):
             button = ttk.Button(tabs, text=label, style="AppTab.TButton",
                                 command=lambda selected=key: self.select_app_tab(selected))
             button.pack(side="left", padx=1)
@@ -4341,6 +4491,8 @@ class IntegrationApp:
             target = {"cnc": self.folder_input, "stl": self.stl_app.input,
                       "mes": self.wash_app.layout_button}.get(selected, self.wash_app.input)
         target.focus_set()
+        if selected=='wash' and target is self.wash_app.input:
+            target.selection_range(0,'end')
 
     def refresh_active_tab(self, event=None):
         if self.active_tab == "cnc":
@@ -4478,7 +4630,7 @@ class IntegrationApp:
                         command=lambda: [v.set(True) for v in variables.values()]).pack(side='left')
         self.ttk.Button(actions, text='전체 해제', style='DriveSmall.TButton',
                         command=lambda: [v.set(False) for v in variables.values()]).pack(side='left', padx=8)
-        self.ttk.Label(frame, text='주모니터 오른쪽 아래 · 5초 표시\n세척완료 작업 중 발생한 알림은 작업 후 표시합니다.',
+        self.ttk.Label(frame, text='주모니터 오른쪽 아래 · 5초 표시\nMES 자동 작업 중 발생한 알림은 작업 후 표시합니다.',
                        style='Subtitle.TLabel', justify='left').pack(anchor='w', pady=(0, 16))
         def save():
             if self.commit_machine_alert_settings(enabled.get(), {n for n,v in variables.items() if v.get()}, sound.get(), volume.get(), sound_kind.get()):
@@ -4506,7 +4658,7 @@ class IntegrationApp:
         self.machine_alert_displayed = []
 
     def suspend_machine_alerts(self):
-        # Called before the automation worker starts so an existing toast cannot cover POP.
+        # Called before the automation worker starts so an existing toast cannot cover MES.
         pending = list(self.machine_alert_pending.values())
         self.machine_alert_pending.clear()
         for event in self.machine_alert_displayed + pending:
@@ -4517,7 +4669,7 @@ class IntegrationApp:
     def test_machine_alert(self, sound=None):
         washing = getattr(self, 'wash_app', None)
         if washing is not None and washing.busy:
-            self.messagebox.showinfo('알림 테스트', '세척완료 자동 작업이 끝난 뒤 테스트해 주세요.', parent=self.window)
+            self.messagebox.showinfo('알림 테스트', 'MES 자동 작업이 끝난 뒤 테스트해 주세요.', parent=self.window)
             return
         self.suspend_machine_alerts()
         self.display_machine_alerts(preview=True, sound=sound)
@@ -6578,7 +6730,7 @@ class IntegrationApp:
     def _suite_shutdown_allowed(self):
         if getattr(self, 'wash_app', None) is not None and self.wash_app.busy:
             self.wash_app.stop.set()
-            self.messagebox.showinfo('중지 중', '세척 체크를 중지하고 있습니다. 종료 후 완전 종료를 다시 눌러 주세요.', parent=self.window)
+            self.messagebox.showinfo('중지 중', 'MES 작업을 중지하고 있습니다. 종료 후 완전 종료를 다시 눌러 주세요.', parent=self.window)
             return False
         if getattr(self, 'handover_dialog', None) is not None:
             self.handover_dialog.lift()
@@ -6644,7 +6796,7 @@ class IntegrationApp:
 
 
 
-SUITE_APP_VERSION = '2026.12.24.3'
+SUITE_APP_VERSION = '2026.12.24.4'
 SUITE_UPDATE_PROTOCOL = 1
 SuiteUpdater = ...  # build: tools/build_app.py
 def suite_update_marker():

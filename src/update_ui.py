@@ -23,7 +23,7 @@ def block_reason(app, update_window=None, allow_companions=False):
     if 'native_dialog_open' in globals() and native_dialog_open(app.window,update_window):
         return '파일 선택 또는 확인 창을 먼저 닫은 뒤 다시 눌러 주세요.'
     if getattr(getattr(app,'wash_app',None),'busy',False):
-        return '세척완료 작업 중입니다. 작업이 끝난 뒤 다시 눌러 주세요.'
+        return '세척동기화 또는 MES 정렬 작업 중입니다. 작업이 끝난 뒤 다시 눌러 주세요.'
     if getattr(app,'busy',False) or getattr(app,'card_modifier_pending',False):
         return '파일 작업 중입니다. 작업이 끝난 뒤 다시 눌러 주세요.'
     if getattr(app,'handover_writing',False) or getattr(app,'handover_dialog',None) is not None:
