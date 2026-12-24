@@ -180,23 +180,49 @@ def get_tab(report):
                 and n.get('name','').strip()=='세척일보' and shown(n)],'세척일보 탭')
 
 
+def wash_tables(report):
+    """조회 전, 조회 후, 재판독 모두 같은 머리글로 판 목록과 업체 목록을 구분한다."""
+    parts=defaultdict(list)
+    grids=[]
+    for e in report['records']:
+        if e.get('kind')!='element':
+            continue
+        parts[e.get('parent')].append(e)
+        if e.get('role')==24 and shown(e):
+            grids.append(e)
+    tables=[]
+    for table in grids:
+        hs=[h for g in parts[table['id']] for h in parts[g['id']] if h.get('role')==25]
+        tables.append((table,hs,{h.get('name','').strip() for h in hs}))
+    return parts,tables
+
+
+def production_anchor(report,tab):
+    """왼쪽 판의 표를 우선한다. 조회 전 빈 화면의 다른 표를 생산일 경계로 쓰지 않는다."""
+    _,tables=wash_tables(report)
+    plates=[t for t,_,names in tables if set(LEFT)<=names]
+    if plates:
+        return one(plates,'세척일보 판 목록')
+    tx,ty,tw,th=box(tab)
+    bottom=ty+th
+    elements=[e for e in report['records'] if e.get('kind')=='element']
+    labels=[box(n) for n in elements if is_production_label(n) and
+            bottom-2<=box(n)[1]<bottom+2*th and box(n)[0]<tx+tw]
+    if len(labels)==1:
+        x,y,w,h=labels[0]
+        return {'bounds':(x-4,max(y+h+th//2,bottom+th*2),w+th*8,1)}
+    # 표가 아직 없고 라벨도 노출되지 않으면 같은 줄의 탭들 바로 아래 첫 날짜만 허용한다.
+    x0=min(box(n)[0] for n in elements if n.get('role')==37 and shown(n) and abs(box(n)[1]-ty)<=3)
+    if x0==tx:x0=tx-12*th
+    return {'bounds':(x0,bottom+th*2,max(tx+tw-x0,th*8),1)}
+
+
 class Page:
     def __init__(self,report):
         tab=get_tab(report)
         if not tab.get('selected'):
             raise RuntimeError('MES 세척일보 탭이 닫혔습니다.')
-        self.parts=defaultdict(list)
-        grids=[]
-        for e in report['records']:
-            if e.get('kind')!='element':
-                continue
-            self.parts[e.get('parent')].append(e)
-            if e.get('role')==24 and shown(e):
-                grids.append(e)
-        self.tables=[]
-        for table in grids:
-            hs=[h for g in self.parts[table['id']] for h in self.parts[g['id']] if h.get('role')==25]
-            self.tables.append((table,hs,{h.get('name','').strip() for h in hs}))
+        self.parts,self.tables=wash_tables(report)
         self.left,self.right=[one([(t,h) for t,h,names in self.tables if set(keys)<=names],desc)
                               for keys,desc in ((LEFT,'왼쪽 판 목록'),(RIGHT,'오른쪽 업체 목록'))]
         a,b=box(self.left[0]),box(self.right[0])
@@ -333,6 +359,7 @@ class RunReport:
     def finish(self,exc=None):
         detail='완료'
         if exc is not None:
+            if isinstance(exc,ProductionDateError):self.add(exc.context)
             err=exc
             while err.__cause__ is not None:err=err.__cause__
             tb=err.__traceback__
@@ -435,38 +462,29 @@ def mes_production_controls(report):
     tab=get_tab(report)
     if not tab.get('selected'):
         raise RuntimeError('MES 세척일보 탭이 닫혔습니다.')
-    tx,ty,tw,th=box(tab)
-    tables=[n for n in report['records'] if n.get('role')==24 and shown(n)
-            and ty+th<=box(n)[1]<=ty+th*5]
-    if tables:
-        left=min(tables,key=lambda n:box(n)[0])
-    else:
-        # 처음 열어 표가 없으면 세척일보 행의 맨 왼쪽 탭을 시작점으로 삼는다.
-        x0=min(box(n)[0] for n in report['records'] if n.get('role')==37 and shown(n)
-               and abs(box(n)[1]-ty)<=3)
-        if x0==tx:
-            x0=tx-12*th
-        left={'bounds':(x0,ty+th*3,max(tx+tw-x0,th*8),1)}
+    left=production_anchor(report,tab)
     day,_=production_field(report,left,tab)
     return tab,left,day
 
 
 def mes_day_editor(report, tab, left, day):
-    fields=[n for n in date_fields(report['records'],left,tab)
-            if n.get('role')==47 and shown(n) and n.get('parent')==-1
-            and (extract_day(n.get('value')) or extract_day(n.get('name')))==day]
+    candidates=[n for n in date_fields(report['records'],left,tab)
+                if n.get('role')==47 and n.get('parent')==-1 and node_day(n)==day]
+    fields=[n for n in candidates if shown(n)]
+    if not candidates:
+        fields=[n for n in native_day_nodes(report,left,tab) if shown(n) and node_day(n)==day]
     return one(fields,'세척일보 생산일 입력칸')
 
 
 def query_wash_day(report, requested, api, snap, guard, pause, stop, emit, diag):
     """세척일보를 연 뒤 날짜가 같아도 조회는 정확히 한 번. 지연 시에는 재판독만 한다."""
     diag.set_phase('MES 생산일 설정')
-    for attempt in range(6):
+    for attempt in range(3):
         try:
             tab,left,old=mes_production_controls(report)
             break
         except RuntimeError:
-            if attempt==5:raise
+            if attempt==2:raise
             pause(.12)
             report=snap()
 
@@ -478,7 +496,10 @@ def query_wash_day(report, requested, api, snap, guard, pause, stop, emit, diag)
         for delay in (.08,.14,.22,.32,.4):
             pause(delay)
             report=snap()
-            tab,left,current=mes_production_controls(report)
+            try:tab,left,current=mes_production_controls(report)
+            except ProductionDateError:
+                if delay==.4:raise
+                continue
             if current==requested:break
         else:
             raise RuntimeError('MES 생산일이 {}로 바뀌지 않아 조회하지 않았습니다. 현재 {}'.format(requested,current))
@@ -509,8 +530,8 @@ def query_wash_day(report, requested, api, snap, guard, pause, stop, emit, diag)
             mes_query_button(fresh,get_tab(fresh))
             left_grid=page.grid(LEFT)
             signature=(page.handles,tuple(row.data for row in left_grid.rows))
-        except RuntimeError:
-            if attempt==13:raise
+        except RuntimeError as exc:
+            if attempt==13 or (isinstance(exc,ProductionDateError) and attempt>=2):raise
             previous=None
         else:
             if page.day!=requested:

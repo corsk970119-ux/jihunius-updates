@@ -109,6 +109,8 @@ public sealed class MesReadOnlyAccessibility {
         row["patterns"]=new string[0];row["name"]="";
         if(!secret) {
             if(role!=29)row["name"]=Trim(Read(delegate {return acc.get_accName(child);}));
+            if(role==47 || role==42)
+                row["description"]=Trim(Read(delegate {return acc.get_accDescription(child);}),96);
             if(role==24)headerCounts[hwnd.ToInt64()]=0;
             if(role==25 && headerCounts.ContainsKey(hwnd.ToInt64()))headerCounts[hwnd.ToInt64()]++;
             if((string)row["name"]=="데이터 패널" && headerCounts.ContainsKey(hwnd.ToInt64()) &&
@@ -648,15 +650,11 @@ try {
             tab=get_tab(report)
             if not tab.get('selected'):return ()
             items=report['records']
-            tables=[n for n in items if n.get('role')==24 and shown(n)]
-            if self.table_handles[0]:
-                tables=[n for n in tables if n['handle'] in self.table_handles]
-            if len(tables)<2:return ()
-            top=min(box(n)[1] for n in tables)
-            left=min((n for n in tables if abs(box(n)[1]-top)<9),key=lambda n:box(n)[0])
+            left=production_anchor(report,tab)
+            if not left.get('handle'):return ()
+            if self.table_handles[0] and left['handle']!=self.table_handles[0]:return ()
             fields=list(date_fields(items,left,tab))
-            if not any(extract_day(n.get('value')) or extract_day(n.get('name')) for n in fields):
-                return ()
+            if not any(node_day(n) for n in fields):return ()
             return tuple(sorted({tab['handle']}|{n['handle'] for n in fields}))
         except (KeyError,TypeError,ValueError,RuntimeError):
             return ()
@@ -910,6 +908,10 @@ DAY_VALUE = re.compile(
 
 def extract_day(value):
     text = unicodedata.normalize('NFKC', str(value or '')).strip()
+    # 일부 컨트롤은 숫자와 구분 기호 사이에 눈에 보이지 않는 방향 제어 문자를 넣는다.
+    if not text.isascii():
+        text = ''.join(c for c in text if unicodedata.category(c) != 'Cf').strip()
+        text = re.sub('[‐‑‒–−]', '-', text)
     match = DAY_VALUE.fullmatch(text) or re.fullmatch(r'([0-9]{4})([0-9]{2})([0-9]{2})', text)
     if not match:
         return None
@@ -936,15 +938,25 @@ def date_fields(elements, table, tab):
         yield item
 
 
-def read_native_dates(report, table, tab, allow_uia=True):
-    """같은 ROOT MES의 생산일 영역만 조회. 클릭, 키 입력, 클립보드를 사용하지 않는다."""
-    import os
-    if os.name != 'nt':
-        return
+def _native_day_fields(report, table, tab, allow_uia):
+    """같은 화면 판독에서만 날짜와 편집기 핸들을 함께 재사용한다."""
+    target = report.get('target') or {}
+    root = target.get('handle')
+    if os.name != 'nt' or not root or not target.get('pid') or target.get('title') != 'ROOT MES':
+        return []
+    key = (root, target['pid'], box(table), box(tab), allow_uia)
+    cached = report.get('_native_day')
+    if cached and cached[0] == key:
+        return cached[1]
     from ctypes import wintypes as wt
     import ctypes as ct
     u = ct.WinDLL('user32', use_last_error=True)
     signatures = {
+        'GetForegroundWindow': ([], wt.HWND),
+        'GetClassNameW': ([wt.HWND, wt.LPWSTR, ct.c_int], ct.c_int),
+        'GetAncestor': ([wt.HWND, wt.UINT], wt.HWND),
+        'WindowFromPoint': ([wt.POINT], wt.HWND),
+        'IsWindowEnabled': ([wt.HWND], wt.BOOL),
         'GetWindowRect': ([wt.HWND, ct.POINTER(wt.RECT)], wt.BOOL),
         'IsChild': ([wt.HWND, wt.HWND], wt.BOOL),
         'IsWindowVisible': ([wt.HWND], wt.BOOL),
@@ -956,38 +968,88 @@ def read_native_dates(report, table, tab, allow_uia=True):
     for name, (args, result) in signatures.items():
         fn = getattr(u, name)
         fn.argtypes, fn.restype = args, result
-    target = report['target']
+    if u.GetForegroundWindow() != root:
+        return []
+    protected = {n.get('handle') for n in report['records'] if n.get('kind') == 'element'
+                 and n.get('password') and n.get('role') in (42, 46, 47)}
     controls = {}
-    have_edit_date = False
-    for n in report['records']:
-        if n.get('kind') != 'native_window':
-            continue
-        hwnd = n['handle']
+    def identify(hwnd):
+        if not hwnd or hwnd == root or hwnd in protected:
+            return
         pid, rect = wt.DWORD(), wt.RECT()
         u.GetWindowThreadProcessId(hwnd, ct.byref(pid))
-        if (pid.value != target['pid'] or not u.IsChild(target['handle'], hwnd)
+        if (pid.value != target['pid'] or u.GetAncestor(hwnd, 2) != root or not u.IsChild(root, hwnd)
                 or not u.IsWindowVisible(hwnd) or not u.GetWindowRect(hwnd, ct.byref(rect))):
-            continue
+            return
         bounds = (rect.left, rect.top, rect.right-rect.left, rect.bottom-rect.top)
         if not in_date_band(bounds, table, tab):
+            return
+        klass = ct.create_unicode_buffer(256)
+        if not u.GetClassNameW(hwnd, klass, len(klass)):
+            return
+        name = klass.value.upper()
+        edit = name == 'EDIT' or name.startswith('WINDOWSFORMS10.EDIT.')
+        if not edit and not name.startswith(('WINDOWSFORMS10.WINDOW.', 'DEVEXPRESS.')):
+            return
+        style = u.GetWindowLongW(hwnd, -16) if edit else 0
+        if style & 0x20:  # ES_PASSWORD
+            protected.add(hwnd)
+            return
+        return dict(kind='element', role=47, parent=-1, handle=hwnd, bounds=bounds,
+                    state_known=True, enabled=bool(u.IsWindowEnabled(hwnd) and not style & 0x800),
+                    offscreen=False, password=False, name='', value='', source='EDIT' if edit else '창')
+
+    for rec in report['records']:
+        if rec.get('kind') != 'native_window':
             continue
-        klass = str(n.get('class', '')).lower()
-        edit = klass == 'edit' or '.edit.' in klass
-        if edit and (u.GetWindowLongW(hwnd, -16) & 0x20):
+        field = identify(rec['handle'])
+        if not field:
             continue
-        controls[hwnd] = bounds
-        observed = None
-        if edit:
-            buf, result = ct.create_unicode_buffer(128), ct.c_size_t()
-            # WM_GETTEXT로 읽기만 한다. 응답 없는 창은 기다리지 않는다.
-            if u.SendMessageTimeoutW(hwnd, 0x000D, len(buf), ct.byref(buf), 2, 160, ct.byref(result)):
-                observed = extract_day(buf.value)
-                have_edit_date = have_edit_date or observed is not None
-        yield ('EDIT' if edit else '창', bounds, observed)
-    if allow_uia and not have_edit_date and controls and len(controls) <= 16:
+        hwnd = field['handle']
+        x, y, w, h = field['bounds']
+        hit = u.WindowFromPoint(wt.POINT(x+w//3, y+h//2))
+        if hit != hwnd:
+            # 입력 초점에 따라 WinForms가 내부 EDIT를 새로 만들기도 한다.
+            if not hit or not u.IsChild(hwnd, hit):
+                continue
+            child = identify(hit)
+            if not child:
+                continue
+            controls[hit] = child
+        controls[hwnd] = field
+    if len(controls) > 16:
+        return []
+    controls = {hwnd:f for hwnd,f in controls.items() if not any(
+        h and (hwnd == h or u.IsChild(hwnd, h) or u.IsChild(h, hwnd)) for h in protected)}
+    for hwnd, field in controls.items():
+        if u.GetForegroundWindow() != root:
+            return []
+        buf, result = ct.create_unicode_buffer(128), ct.c_size_t()
+        # DevExpress는 EDIT 대신 바깥쪽 WinForms 창에서만 WM_GETTEXT에 응답하기도 한다.
+        if u.SendMessageTimeoutW(hwnd, 0x000D, len(buf), ct.byref(buf), 2, 120, ct.byref(result)):
+            field['value'] = extract_day(buf.value)
+    if allow_uia and controls and not any(f['value'] for f in controls.values()):
         for hwnd, value in uia_dates(controls, target['pid']):
-            if hwnd in controls:
-                yield ('UIA', controls[hwnd], extract_day(value))
+            day = extract_day(value)
+            if hwnd in controls and day:
+                controls[hwnd].update(source='UIA', value=day)
+    if u.GetForegroundWindow() != root:
+        return []
+    fields = [f for f in controls.values() if f['value']]
+    # 같은 날짜를 내놓는 부모와 자식은 편집 칸 하나다.
+    fields = [f for f in fields if not any(other['value'] == f['value'] and
+              u.IsChild(other['handle'], f['handle']) for other in fields if other is not f)]
+    report['_native_day'] = (key, fields)
+    return fields
+
+
+def native_day_nodes(report, table, tab):
+    return _native_day_fields(report, table, tab, True)
+
+
+def read_native_dates(report, table, tab, allow_uia=True):
+    for field in _native_day_fields(report, table, tab, allow_uia):
+        yield field['source'], field['bounds'], field['value']
 
 
 def uia_dates(handles, pid):
@@ -1003,9 +1065,10 @@ foreach ($h in $env:ORDER_DATE_HANDLES.Split(',')) {
  try {
   $e=[System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]([long]$h))
   if (!$e -or $e.Current.ProcessId -ne [int]$env:ORDER_DATE_PID -or $e.Current.IsOffscreen -or $e.Current.IsPassword) {continue}
-  $values=@($e.Current.Name)
+  $values=@()
   $p=$null
   if ($e.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern,[ref]$p)) {$values+=$p.Current.Value}
+  if (!$values.Count -or !$values[0]) {$values=@($e.Current.Name)}
   foreach ($v in $values) {
    if ($v -and $v.Length -lt 90 -and $v -match '\d{4}') {
     [Console]::WriteLine($h+' '+[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($v)))
@@ -1032,12 +1095,31 @@ foreach ($h in $env:ORDER_DATE_HANDLES.Split(',')) {
 
 
 
+def is_production_label(n):
+    return (n.get('role') not in (24,25,26,27,28,29) and not n.get('offscreen')
+            and not n.get('password') and min(box(n)[2:])>0
+            and re.sub(r'[\s:：]','',str(n.get('name') or '')) in ('생산일','생산일자'))
+
+
+def node_day(n):
+    return (extract_day(n.get('value')) or extract_day(n.get('name')) or
+            (extract_day(n.get('description')) if n.get('role') in (47,42) else None))
+
+
+class ProductionDateError(RuntimeError):
+    def __init__(self,reason,table,tab,fields,report):
+        super().__init__(reason)
+        visible=[(n.get('role'),box(n),bool(node_day(n))) for n in fields if n.get('role') in (42,47)]
+        self.context='생산일 위치 · 탭 {} · 기준 표 {} · 날짜 칸 {} · 기본 창 {}개'.format(
+            box(tab),box(table),visible[:4],sum(n.get('kind')=='native_window' for n in report['records']))
+
+
 def production_field(report,table,tab):
     """세척일보의 생산일 입력칸만 사용한다. 저장 파일 날짜는 MES 판독에 쓰지 않는다."""
     fields=list(date_fields(report['records'],table,tab))
     labels=[]
     for n in fields:
-        if re.sub(r'[\s:：]','',str(n.get('name') or '')) in ('생산일','생산일자'):
+        if is_production_label(n):
             labels.append(box(n))
     left=box(table)[0]
 
@@ -1052,15 +1134,15 @@ def production_field(report,table,tab):
 
     choices=[]
     for n in fields:
-        if n.get('enabled') is False:continue
         role=n.get('role')
         b=box(n)
         value=extract_day(n.get('value'))
         # DevExpress의 accName/description은 조회 전 문구를 보관할 수 있다.
-        current=value or extract_day(n.get('name'))
+        current=node_day(n)
         if not current:continue
         editor=role in (47,42)
-        rank=(location(b),0 if editor else 1,0 if value else 1,0 if role==47 else 1)
+        source=0 if value else 1 if extract_day(n.get('name')) else 2
+        rank=(location(b),0 if editor else 1,source,0 if role==47 else 1)
         choices.append((rank,current,b,n.get('handle') or 0))
     if choices:
         best=min(c[0] for c in choices)
@@ -1097,5 +1179,7 @@ def production_field(report,table,tab):
         day=next(iter(days))
         return day,('day',day)
     if days:
-        raise RuntimeError('MES에서 생산일을 하나로 읽지 못했습니다. 세척일보에서 생산일을 다시 조회한 뒤 실행해 주세요.\n감지한 날짜 · '+', '.join(sorted(days)))
-    raise RuntimeError('왼쪽 표 위의 생산일을 읽지 못했습니다. 세척일보에서 생산일이 보이도록 조회해 주세요.')
+        raise ProductionDateError('세척일보 생산일이 여러 개로 읽힙니다. 감지한 날짜 · '+', '.join(sorted(days)),
+                                  table,tab,fields,report)
+    raise ProductionDateError('MES 세척일보의 생산일 값을 확인하지 못했습니다. 점검 결과에 판독 위치를 기록했습니다.',
+                              table,tab,fields,report)
