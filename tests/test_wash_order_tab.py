@@ -18,36 +18,50 @@ class WashOrderTabTests(unittest.TestCase):
     launch = placement.MainWindowPlacementTests.launch
 
     def open_wash(self):
-        if os.name == 'nt':
-            self.stack.enter_context(patch.object(self.m.WashApp, 'refresh_day'))
         app = self.launch()
         app.tab_buttons['wash'].invoke()
         app.window.update()
         self.assertEqual(app.active_tab, 'wash')
         return app, app.wash_app
 
-    def test_wash_page_shows_editable_pop_inputs_and_read_only_mes_day(self):
+    def test_wash_page_shows_editable_pop_inputs_and_mes_day(self):
         before = date.today()
         app, wash = self.open_wash()
         self.assertEqual(app.tab_buttons['wash'].cget('text'), '세척동기화')
         self.assertIn(wash.pop_date.get(), (before.isoformat(), date.today().isoformat()))
         self.assertEqual(wash.date_input.get(), wash.pop_date.get())
-        for widget, var, text in ((wash.date_input, wash.pop_date, '2026-12-24'),
+        self.assertEqual(wash.date_field.get(), wash.pop_date.get())
+        for widget, var, text in ((wash.date_field, wash.mes_day, '2026-12-23'),
+                                  (wash.date_input, wash.pop_date, '2026-12-24'),
                                   (wash.worker_input, wash.worker, '홍길동')):
             self.assertTrue(widget.instate(['!disabled', '!readonly']))
             widget.delete(0, 'end')
             widget.insert(0, text)
             self.assertEqual(var.get(), text)
         self.assertTrue(callable(wash.order.run_order))
-        self.assertEqual(wash.mes_day.get(), '실행 시 확인')
-        self.assertTrue(wash.date_field.instate(['readonly']))
+        self.assertEqual(wash.mes_day.get(), '2026-12-23')
         self.assertTrue(wash.copy_button.instate(['disabled']))
         for button, text in ((wash.run_button, 'START'), (wash.inspect_button, '순서 확인'),
                              (wash.mes_button, 'MES만 동기화'),
-                             (wash.refresh_button, '다시 읽기'), (wash.copy_button, '점검 결과 복사')):
+                             (wash.prev_day_button, '전날'), (wash.next_day_button, '다음날'),
+                             (wash.copy_button, '점검 결과 복사')):
             self.assertEqual(button.cget('text'), text)
             self.assertTrue(button.winfo_ismapped(), text)
         self.assertFalse(wash.layout_button.winfo_ismapped())
+
+    def test_shift_mes_day_crosses_month_and_stays_when_switching_tabs(self):
+        app, wash = self.open_wash()
+        wash.mes_day.set('2024-03-01')
+        wash.pop_date.set('2026-12-24')
+        wash.prev_day_button.invoke()
+        self.assertEqual(wash.date_field.get(), '2024-02-29')
+        app.tab_buttons['mes'].invoke()
+        app.tab_buttons['wash'].invoke()
+        app.window.update()
+        self.assertEqual(wash.mes_day.get(), '2024-02-29')
+        wash.next_day_button.invoke()
+        self.assertEqual(wash.mes_day.get(), '2024-03-01')
+        self.assertEqual(wash.pop_date.get(), '2026-12-24')
 
     def test_typing_or_selecting_one_plate_does_not_start_a_run(self):
         app, wash = self.open_wash()
@@ -76,8 +90,8 @@ class WashOrderTabTests(unittest.TestCase):
 
     def test_busy_state_prevents_another_job_but_allows_stop(self):
         app, wash = self.open_wash()
-        controls = (wash.input, wash.date_input, wash.worker_input, wash.inspect_button,
-                    wash.run_button, wash.mes_button, wash.refresh_button, wash.layout_button)
+        controls = (wash.input, wash.date_input, wash.worker_input, wash.inspect_button, wash.date_field,
+                    wash.run_button, wash.mes_button, wash.prev_day_button, wash.next_day_button, wash.layout_button)
         wash.busy = True
         wash.controls()
         try:
@@ -97,7 +111,8 @@ class WashOrderTabTests(unittest.TestCase):
         app.messagebox = Mock()
         # Windows 입력과 공유 폴더 접근을 막고 작업을 같은 스레드에서 실행합니다.
         def run(number, day, stop, progress, pool, target, diag, inspect_only):
-            diag.day = '2026-12-23'
+            diag.day = day
+            progress('세척일보 조회 중')
             return '순서 일치'
 
         def start_job(target, args, daemon):
@@ -132,21 +147,36 @@ class WashOrderTabTests(unittest.TestCase):
         self.save_pop.assert_not_called()
         self.enter_sequence.assert_not_called()
 
-    def test_start_reads_fresh_mes_day_then_checks_pop_without_saving(self):
+    def test_start_uses_separate_mes_and_pop_dates_without_saving(self):
         wash = self.prepare_actions()
         wash.worker.set('홍길동')
+        wash.mes_day.set('20261223')
         self.press(wash, wash.run_button)
         self.assertEqual([call[0] for call in self.actions.mock_calls], ['mes', 'pop'])
         args = self.actions.mes.call_args.args
-        self.assertEqual(args[:2], ('2', None))
+        self.assertEqual(args[:2], ('2', '2026-12-23'))
         self.assertIs(args[-1], False)
         self.actions.pop.assert_called_once_with(
             {'date': '2026-12-24', 'worker': '홍길동', 'sequence': '02'}, args[-2])
         self.assertEqual(wash.mes_day.get(), '2026-12-23')
         self.assertEqual(wash.pop_date.get(), '2026-12-24')
         self.assertEqual(wash.input.get(), '02')
+        self.assertIn('세척순서 2', wash.status.get())
         self.assertIn('저장 안 함', wash.status.get())
         self.marker.return_value.release.assert_called_once()
+
+    def test_bad_mes_day_stops_before_either_program(self):
+        wash = self.prepare_actions()
+        wash.worker.set('홍길동')
+        for invalid in ('', '2026-02-29', '2026-12-23x'):
+            wash.mes_day.set(invalid)
+            for button in (wash.run_button, wash.mes_button, wash.inspect_button):
+                self.press(wash, button)
+                self.assertIn('MES 생산일', wash.status.get())
+                self.assertEqual(wash.mes_day.get(), invalid)
+        self.actions.mes.assert_not_called()
+        self.actions.pop.assert_not_called()
+        self.marker.assert_not_called()
 
     def test_start_rejects_blank_worker_before_changing_mes(self):
         wash = self.prepare_actions()
@@ -163,6 +193,7 @@ class WashOrderTabTests(unittest.TestCase):
         self.press(wash, wash.run_button)
         self.actions.mes.assert_called_once()
         self.actions.pop.assert_not_called()
+        self.assertEqual(wash.mes_day.get(), '2026-12-22')
         self.marker.return_value.release.assert_called_once()
 
     def test_mes_only_and_inspect_need_no_worker_and_never_start_pop(self):
@@ -173,15 +204,29 @@ class WashOrderTabTests(unittest.TestCase):
             wash.mes_day.set('2026-12-22')
             self.press(wash, button)
             self.actions.mes.assert_called_once()
-            self.assertEqual(self.actions.mes.call_args.args[:2], (plate, None))
+            self.assertEqual(self.actions.mes.call_args.args[:2], (plate, '2026-12-22'))
             self.assertIs(self.actions.mes.call_args.args[-1], inspecting)
             self.assertEqual(self.marker.called, not inspecting)
             self.actions.mes.reset_mock()
-            self.assertEqual(wash.mes_day.get(), '2026-12-23')
+            self.assertEqual(wash.mes_day.get(), '2026-12-22')
             self.assertEqual(wash.input.get(), 'O' if inspecting else '02')
             self.assertFalse(wash.copy_button.instate(['disabled']))
         self.actions.pop.assert_not_called()
         self.marker.return_value.release.assert_called_once()
+
+    def test_default_mes_date_rolls_when_idle_until_edited(self):
+        app, wash = self.open_wash()
+        tomorrow = date.fromisoformat(wash.pop_date.get()) + timedelta(days=1)
+        midnight = datetime.combine(tomorrow, datetime.min.time())
+        wash.busy = True
+        self.assertFalse(wash.roll_pop_date(midnight))
+        self.assertNotEqual(wash.mes_day.get(), tomorrow.isoformat())
+        wash.busy = False
+        wash.roll_pop_date(midnight)
+        self.assertEqual(wash.mes_day.get(), tomorrow.isoformat())
+        wash.mes_day.set(tomorrow.isoformat())
+        wash.roll_pop_date(midnight + timedelta(days=1))
+        self.assertEqual(wash.mes_day.get(), tomorrow.isoformat())
 
     def test_pop_midnight_rollover_leaves_mes_day_plate_worker_and_cnc_folder_alone(self):
         app, wash = self.open_wash()

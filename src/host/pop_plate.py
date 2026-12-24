@@ -13,6 +13,10 @@ def code(value):
     return None
 
 
+def sequence_text(sequence):
+    return 'O' if sequence == 'O' else str(int(sequence))
+
+
 def neighbor(pop, headers):
     shown = [h for h in headers if not h.get('offscreen') and min(pop.bounds(h)[2:]) > 0]
     choices = [h for h in shown if h.get('name') == '선택']
@@ -204,8 +208,15 @@ def check_plate(pop,target,sequence,api,capture,stop,emit,initial_report):
     guard()
     final=coverage['final_report']
     verified_view(pop,final,coverage,targets)
-    # 테스트 범위는 조회와 체크 검증까지다. 상단 세척순서와 저장 버튼은 조작하지 않는다.
     pop.validate_conditions(final,current)
-    result.update(checks_performed=bool(checks),verified_checks=checks,check_status='verified')
-    emit('log','POP {}건 체크 확인 · 저장 안 함'.format(len(targets)))
+    guard()
+    emit('log','POP {}건 체크 확인 · 상단 세척순서 확인 중'.format(len(targets)))
+    fresh=set_sequence(pop,target,expected,api,capture,stop,emit,final)
+    guard()
+    # 번호 입력으로 체크가 풀리거나 조회 결과가 달라진 경우 성공으로 표시하지 않는다.
+    verified_view(pop,fresh,coverage,targets)
+    coverage['final_report']=fresh
+    result.update(checks_performed=bool(checks),verified_checks=checks,check_status='verified',
+                  sequence_verified=True)
+    emit('log','POP {}건 체크 · 세척순서 {} 확인 · 저장 안 함'.format(len(targets),sequence_text(sequence)))
     return result

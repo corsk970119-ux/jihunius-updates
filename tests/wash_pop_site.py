@@ -1,4 +1,4 @@
-"""현장관리에서 조회와 행 체크만 허용하는 메모리 표."""
+"""현장관리에서 조회, 행 체크와 세척순서 입력만 허용하는 메모리 표."""
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -16,6 +16,9 @@ class PopSite(fake.FakePop):
         self.fields = dict(검사일='2026-12-24', 작업자='시험작업자', 프로젝트No='', 세척순서='')
         self.events = []
         self.verify = Mock()
+        self.u = Mock()
+        self.u.GetForegroundWindow.return_value = self.target['handle']
+        self.u.GetAsyncKeyState.return_value = 0
         self.click_handle = Mock(side_effect=AssertionError('POP 버튼 추가 조작'))
 
     def install(self, pop, stack):
@@ -27,6 +30,8 @@ class PopSite(fake.FakePop):
         return self
 
     def rect(self, handle):
+        if handle == 8102:
+            return SimpleNamespace(left=575, top=-50, right=665, bottom=-30)
         assert handle == 8100
         return SimpleNamespace(left=675, top=-50, right=720, bottom=-30)
 
@@ -51,7 +56,7 @@ class PopSite(fake.FakePop):
         for name, x, y in [('세척순서', 520, -50), ('프로젝트No', 360, -50),
                            ('검사일', 10, -50), ('작업자', 10, -25)]:
             add(41, name, x, y, 52)
-            add(47 if name == '검사일' else 42, '', x + 55, y, 90, self.fields[name])
+            add(47 if name == '검사일' else 42, '', x + 55, y, 90, self.fields[name], 8102 if name == '세척순서' else None)
         add(43, '조회', 675, -50, 45, handle=8100)
         add(43, '저장', 600, -90, 60, handle=8101)
         return result, n

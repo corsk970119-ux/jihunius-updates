@@ -1032,7 +1032,7 @@ foreach ($h in $env:ORDER_DATE_HANDLES.Split(',')) {
 
 
 
-def production_field(report,table,tab,manual=False):
+def production_field(report,table,tab):
     """세척일보의 생산일 입력칸만 사용한다. 저장 파일 날짜는 MES 판독에 쓰지 않는다."""
     fields=list(date_fields(report['records'],table,tab))
     labels=[]
@@ -1080,7 +1080,7 @@ def production_field(report,table,tab,manual=False):
     if len(days)!=1:
         # 날짜 칸의 Windows 편집값으로 한 번 더 대조. 다른 위치의 날짜는 섞지 않는다.
         native=[]
-        for kind,b,day in read_native_dates(report,table,tab,allow_uia=not days or not manual):
+        for kind,b,day in read_native_dates(report,table,tab):
             if not day:continue
             if choices:
                 x,y,w,h=b
@@ -1096,11 +1096,6 @@ def production_field(report,table,tab,manual=False):
     if len(days)==1:
         day=next(iter(days))
         return day,('day',day)
-    if days and manual:
-        # 직접 지정은 지후니우스 파일만 고른다. 어느 날짜가 MES 날짜인지 추측하지 않는다.
-        # 사용자가 이미 조회한 MES의 동일 화면·판·업체 전체를 매 이동마다 다시 검증한다.
-        token=tuple(sorted((c[3],c[2],c[1]) for c in choices)) or tuple(sorted(days))
-        return '현재 조회 화면',('screen',token)
     if days:
         raise RuntimeError('MES에서 생산일을 하나로 읽지 못했습니다. 세척일보에서 생산일을 다시 조회한 뒤 실행해 주세요.\n감지한 날짜 · '+', '.join(sorted(days)))
     raise RuntimeError('왼쪽 표 위의 생산일을 읽지 못했습니다. 세척일보에서 생산일이 보이도록 조회해 주세요.')

@@ -130,7 +130,6 @@ LEFT = ('세척','거래처수','설비수','건수')
 RIGHT = ('거래처','설비수','건수')
 Line = namedtuple('Line','data rect row_mark cell_mark other_mark')
 Grid = namedtuple('Grid','handle rows columns bounds')
-AUTO_DAY = 'MES 생산일과 동일'
 
 
 def plate_id(value):
@@ -147,15 +146,6 @@ def plate_id(value):
 
 def plate_title(n):
     return '완료판(O)' if n=='O' else n+'번판'
-
-
-def parse_day(text):
-    if text is None or text.strip() in ('',AUTO_DAY):
-        return None
-    value=extract_day(text)
-    if value is None:
-        raise RuntimeError('지후니우스 날짜를 2026-12-23과 같은 형식으로 입력하거나 빈칸으로 두세요.')
-    return value
 
 
 def one(items,desc):
@@ -191,7 +181,7 @@ def get_tab(report):
 
 
 class Page:
-    def __init__(self,report,manual=False):
+    def __init__(self,report):
         tab=get_tab(report)
         if not tab.get('selected'):
             raise RuntimeError('MES 세척일보 탭이 닫혔습니다.')
@@ -213,7 +203,7 @@ class Page:
         self.handles=(self.left[0]['handle'],self.right[0]['handle'])
         if self.handles[0]==self.handles[1] or a[0]+a[2]>b[0]+2 or abs(a[1]-b[1])>8:
             raise RuntimeError('왼쪽 판 목록과 오른쪽 업체 목록의 위치를 확인해 주세요.')
-        self.day,self.date_stamp=production_field(report,self.left[0],tab,manual)
+        self.day,self.date_stamp=production_field(report,self.left[0],tab)
 
     def grid(self,keys):
         t,headers=self.left if keys==LEFT else self.right
@@ -393,13 +383,153 @@ def moves_for(current,goal):
 
 
 
+def mes_query_button(report, tab):
+    """리본의 조회만 찾는다. 이름을 숨긴 DevExpress 단추는 검증된 File/Export 배치를 대조한다."""
+    records=report['records']
+    parents={n['handle']:n['native_parent'] for n in records if n.get('kind')=='native_window'}
+    top=box(tab)[1]
+    buttons=[]
+    for n in records:
+        if (n.get('kind')!='element' or n.get('role')!=43 or n.get('parent')!=-1
+                or n.get('offscreen') or not n.get('state_known') or n.get('password')):
+            continue
+        x,y,w,h=box(n)
+        if min(w,h)>0 and y+h<=top:
+            buttons.append(n)
+    def caption(n):
+        return re.sub(r'[&\s]','',n.get('name') or '').upper()
+    named=[n for n in buttons if caption(n) in ('조회','조회(F)')]
+    if named:
+        query=one(named,'MES 상단 조회 버튼')
+    else:
+        # 좌상단 조회, 우상단 저장, 좌하단 추가, 우하단 삭제 및 옆 Export 묶음.
+        # 저장/추가/삭제가 비활성 상태여도 위치를 전부 비교한다.
+        groups=defaultdict(list)
+        for n in buttons:
+            parent=parents.get(n['handle'])
+            if parent and parents.get(parent)==report['target']['handle']:
+                groups[parent].append(n)
+        candidates=[]
+        for group in groups.values():
+            if len(group)<7:continue
+            q=min(group,key=lambda n:(box(n)[0],box(n)[1]))
+            if caption(q) not in ('','SIMPLEBUTTON1'):continue
+            x,y,w,h=box(q)
+            sx,sy=w/64,h/28
+            if not .85<=sx/sy<=1.15:continue
+            def near(n,dx,dy,width):
+                u,v,a,b=box(n)
+                return (abs(u-x-dx*sx)<=max(4,6*sx) and abs(v-y-dy*sy)<=max(3,4*sy)
+                        and abs(a-width*sx)<=max(3,4*sx) and abs(b-h)<=max(3,3*sy))
+            layout=((80,-2,64),(0,34,64),(80,34,64),(181,32,76),(262,-2,76),(262,32,76))
+            if all(sum(near(n,*desc) for n in group)==1 for desc in layout):
+                candidates.append(q)
+        query=one(candidates,'MES 상단 조회 버튼')
+    if not shown(query):
+        raise RuntimeError('MES 세척일보 조회 버튼이 비활성화되어 있습니다.')
+    return query
+
+
+def mes_production_controls(report):
+    """조회 전에는 빈 표에 열 제목조차 없을 수 있다. 세척일보 탭 바로 밑의 생산일을 읽는다."""
+    tab=get_tab(report)
+    if not tab.get('selected'):
+        raise RuntimeError('MES 세척일보 탭이 닫혔습니다.')
+    tx,ty,tw,th=box(tab)
+    tables=[n for n in report['records'] if n.get('role')==24 and shown(n)
+            and ty+th<=box(n)[1]<=ty+th*5]
+    if tables:
+        left=min(tables,key=lambda n:box(n)[0])
+    else:
+        # 처음 열어 표가 없으면 세척일보 행의 맨 왼쪽 탭을 시작점으로 삼는다.
+        x0=min(box(n)[0] for n in report['records'] if n.get('role')==37 and shown(n)
+               and abs(box(n)[1]-ty)<=3)
+        if x0==tx:
+            x0=tx-12*th
+        left={'bounds':(x0,ty+th*3,max(tx+tw-x0,th*8),1)}
+    day,_=production_field(report,left,tab)
+    return tab,left,day
+
+
+def mes_day_editor(report, tab, left, day):
+    fields=[n for n in date_fields(report['records'],left,tab)
+            if n.get('role')==47 and shown(n) and n.get('parent')==-1
+            and (extract_day(n.get('value')) or extract_day(n.get('name')))==day]
+    return one(fields,'세척일보 생산일 입력칸')
+
+
+def query_wash_day(report, requested, api, snap, guard, pause, stop, emit, diag):
+    """세척일보를 연 뒤 날짜가 같아도 조회는 정확히 한 번. 지연 시에는 재판독만 한다."""
+    diag.set_phase('MES 생산일 설정')
+    for attempt in range(6):
+        try:
+            tab,left,old=mes_production_controls(report)
+            break
+        except RuntimeError:
+            if attempt==5:raise
+            pause(.12)
+            report=snap()
+
+    if old!=requested:
+        emit('MES 세척일보 생산일 {} → {}'.format(old,requested))
+        field=mes_day_editor(report,tab,left,old)
+        guard()
+        enter_mes_day(api,field,requested,stop)
+        for delay in (.08,.14,.22,.32,.4):
+            pause(delay)
+            report=snap()
+            tab,left,current=mes_production_controls(report)
+            if current==requested:break
+        else:
+            raise RuntimeError('MES 생산일이 {}로 바뀌지 않아 조회하지 않았습니다. 현재 {}'.format(requested,current))
+
+    diag.set_phase('세척일보 조회')
+    for delay in (.1,.16,.25,.4,None):
+        try:
+            query=mes_query_button(report,tab)
+            break
+        except RuntimeError:
+            if delay is None:raise
+            pause(delay)
+            report=snap()
+            tab,left,current=mes_production_controls(report)
+            if current!=requested:
+                raise RuntimeError('조회 전 MES 생산일이 바뀌었습니다.')
+    guard()
+    api.click_handle(query['handle'],selection=box(query))
+    diag.add('세척일보 생산일 {} → {} · 조회 1회'.format(old,requested))
+    emit('MES 세척일보 {} 조회 1회 · 결과 확인 중'.format(requested))
+    # 조회 직전 행은 쓰지 않는다. 날짜·표·판 번호와 건수까지 연속해서 같은 결과를 기다린다.
+    pause(1.25 if old!=requested else .65)
+    previous=None
+    for attempt in range(14):
+        fresh=snap()
+        try:
+            page=Page(fresh)
+            mes_query_button(fresh,get_tab(fresh))
+            left_grid=page.grid(LEFT)
+            signature=(page.handles,tuple(row.data for row in left_grid.rows))
+        except RuntimeError:
+            if attempt==13:raise
+            previous=None
+        else:
+            if page.day!=requested:
+                raise RuntimeError('조회 후 MES 생산일이 다릅니다. 지정 {} · 화면 {}'.format(requested,page.day))
+            if signature==previous:return page
+            previous=signature
+        pause(min(.45,.16+attempt*.04))
+    raise RuntimeError('세척일보 조회 결과가 아직 바뀌고 있습니다. 판을 선택하지 않았습니다.')
+
+
 def synchronize(number,source_day,api,pointer,capture,source,stop,emit,diag=None,inspect_only=False):
     """지정한 판 한 개를 MES의 실제 표에서 찾아, 저장된 업체 순서대로 맞춘다."""
     number=plate_id(number)
-    source_day=parse_day(source_day)
+    source_day=extract_day(source_day)
+    if not source_day:
+        raise RuntimeError('지후니우스에서 MES 생산일을 지정해 주세요.')
     label=plate_title(number)
     diag=diag or RunReport()
-    diag.add('{} · 요청 {} · 지후니우스 {}'.format('확인' if inspect_only else '동기화',label,source_day or '자동'))
+    diag.add('{} · 요청 {} · 지후니우스 {}'.format('확인' if inspect_only else '동기화',label,source_day))
     diag.set_phase('MES 창과 세척일보 탭')
     recoveries=0
     def pause(wait=0):
@@ -437,10 +567,24 @@ def synchronize(number,source_day,api,pointer,capture,source,stop,emit,diag=None
     pause()
     if api.target.get('title')!='ROOT MES':raise RuntimeError('ROOT MES 창을 확인해 주세요.')
     api.activate()
-    emit('MES 세척일보에서 {} 찾는 중…'.format(label))
-    tab_clicked=False
+    emit('MES 세척일보 · 생산일 {} · {}'.format(source_day,label))
+    tab_clicked=document_clicked=False
     for attempt in range(18):
         report=snap()
+        # 설비별공구관리 등 다른 문서가 앞이라 세척일보 탭이 숨은 경우에만 문서를 전환한다.
+        if not inspect_only and not any(n.get('role')==37 and shown(n) and
+                                        n.get('name','').strip()=='세척일보' for n in report['records']):
+            if not document_clicked:
+                documents=[n for n in report['records'] if n.get('role')==37 and shown(n) and
+                           n.get('name','').strip()=='작업지시관리' and not n.get('selected')]
+                if len(documents)!=1:
+                    raise RuntimeError('ROOT MES에서 작업지시관리 문서를 열어 주세요.')
+                doc=documents[0]
+                guard()
+                api.click_handle(doc['handle'],selection=box(doc))
+                document_clicked=True
+            pause(.14)
+            continue
         tab=get_tab(report)
         if tab.get('selected'):break
         if inspect_only:raise RuntimeError('MES 세척일보를 열면 현재 순서를 확인할 수 있습니다.')
@@ -455,14 +599,16 @@ def synchronize(number,source_day,api,pointer,capture,source,stop,emit,diag=None
         pause(min(.16,.045+attempt*.025))
     else:raise RuntimeError('세척일보 탭을 열고 다시 실행해 주세요.')
 
-    manual=source_day is not None
-    diag.set_phase('세척일보 표와 생산일')
-    initial=Page(report,manual)
+    if inspect_only:
+        initial=Page(report)
+        if initial.day!=source_day:
+            raise RuntimeError('순서 확인은 화면을 변경하지 않습니다. MES 생산일 {} · 지정 {}'.format(initial.day,source_day))
+    else:
+        initial=query_wash_day(report,source_day,api,snap,guard,pause,stop,emit,diag)
     if hasattr(capture,'restrict_tables'):
         capture.restrict_tables(initial.handles)
     mes_day=initial.day
     diag.day=mes_day
-    source_day=source_day or mes_day
     emit('MES {}  ·  지후니우스 {}  ·  {}'.format(mes_day,source_day,label))
     def saved_order():
         plate,companies=source(source_day,number)
@@ -476,7 +622,7 @@ def synchronize(number,source_day,api,pointer,capture,source,stop,emit,diag=None
         raise RuntimeError('지후니우스에 저장된 업체가 없습니다.')
 
     def refresh():
-        p=Page(snap(),manual)
+        p=Page(snap())
         if p.date_stamp!=initial.date_stamp or p.handles!=initial.handles:
             raise RuntimeError('MES 세척일보의 생산일이나 표가 바뀌었습니다.')
         return p
@@ -857,7 +1003,7 @@ def run_order(number, day, stop, emit, pool=None, target=None, diag=None, inspec
     targets=visible_windows()
     diag.add('ROOT MES 창 {}개'.format(len(targets)))
     if len(targets)!=1:
-        raise RuntimeError('ROOT MES 창을 하나만 열고 작업지시관리에서 세척일보를 조회해 주세요.')
+        raise RuntimeError('ROOT MES 창을 하나만 열고 작업지시관리 탭을 열어 주세요.')
     if target and (targets[0]['pid'],targets[0]['handle'])!=(target['pid'],target['handle']):
         raise RuntimeError('실행을 누른 뒤 ROOT MES 창이 바뀌었습니다.')
     api=WindowsClicks(targets[0])
@@ -949,17 +1095,3 @@ class SequenceDrag:
             self.reset()
             self.field.selection_range(0,'end')
             return 'break'
-
-
-def preview_mes_day(pool,stop):
-    """선택·활성화 없이 현재 열린 세척일보만 읽는다. 실행용 날짜로 재사용하지 않는다."""
-    targets=visible_windows()
-    if len(targets)!=1 or stop.is_set():return None
-    reader=pool.get()
-    try:
-        report=reader.capture(dict(targets[0],mode='full'),'세척일보',stop)
-    except Exception:
-        # 응답을 끝까지 읽지 못한 판독기는 다음 작업에 사용하지 않는다.
-        pool.discard()
-        raise
-    return Page(report).day
